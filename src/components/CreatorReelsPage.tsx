@@ -242,27 +242,31 @@ export const CreatorReelsPage: React.FC = () => {
                 <div>
                   {/* Thumbnail / Video Container */}
                   <div className="relative aspect-video bg-slate-900 overflow-hidden group">
-                    {reel.youtubeVideoId || isYouTubeUrl(reel.videoUrl) ? (
+                    {(reel.youtubeVideoId || isYouTubeUrl(reel.videoUrl)) && (reel.thumbnailUrl?.trim() || reel.youtubeVideoId) ? (
                       <img
                         src={
-                          reel.thumbnailUrl ||
-                          (reel.youtubeVideoId ? getYouTubeThumbnailUrl(reel.youtubeVideoId) : '')
+                          reel.thumbnailUrl?.trim() ||
+                          getYouTubeThumbnailUrl(reel.youtubeVideoId!)
                         }
                         alt={reel.caption}
                         className="w-full h-full object-cover opacity-90 group-hover:scale-105 transition duration-300"
                       />
-                    ) : reel.videoUrl ? (
+                    ) : reel.videoUrl?.trim() ? (
                       <video
-                        src={reel.videoUrl}
+                        src={reel.videoUrl.trim()}
                         className="w-full h-full object-cover opacity-90 group-hover:scale-105 transition duration-300"
                         preload="metadata"
                       />
-                    ) : (
+                    ) : reel.thumbnailUrl?.trim() ? (
                       <img
-                        src={reel.thumbnailUrl}
+                        src={reel.thumbnailUrl.trim()}
                         alt={reel.caption}
                         className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                       />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-slate-500">
+                        <Play size={28} />
+                      </div>
                     )}
 
                     {/* Play Button Overlay */}

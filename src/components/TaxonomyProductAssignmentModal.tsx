@@ -48,22 +48,23 @@ export const TaxonomyProductAssignmentModal: React.FC<TaxonomyProductAssignmentM
 
   // Helper: Determine if a product has this taxonomy item assigned
   const isProductAssigned = (product: Product, item: TaxonomyItem): boolean => {
-    const itemName = item.name.trim().toLowerCase();
+    const itemName = typeof item?.name === 'string' ? item.name.trim().toLowerCase() : '';
+    if (!itemName) return false;
     switch (item.type) {
       case 'brand':
-        return (product.brand || '').trim().toLowerCase() === itemName;
+        return (typeof product.brand === 'string' ? product.brand : '').trim().toLowerCase() === itemName;
       case 'category':
-        return (product.category || '').trim().toLowerCase() === itemName;
+        return (typeof product.category === 'string' ? product.category : '').trim().toLowerCase() === itemName;
       case 'routine_step':
-        return (product.routineStep || '').trim().toLowerCase() === itemName;
+        return (typeof product.routineStep === 'string' ? product.routineStep : '').trim().toLowerCase() === itemName;
       case 'skin_type':
-        return Array.isArray(product.skinTypes) && product.skinTypes.some(st => st.trim().toLowerCase() === itemName);
+        return Array.isArray(product.skinTypes) && product.skinTypes.some(st => typeof st === 'string' && st.trim().toLowerCase() === itemName);
       case 'skin_concern':
-        return Array.isArray(product.concerns) && product.concerns.some(c => c.trim().toLowerCase() === itemName);
+        return Array.isArray(product.concerns) && product.concerns.some(c => typeof c === 'string' && c.trim().toLowerCase() === itemName);
       case 'target_benefit':
-        return Array.isArray(product.benefits) && product.benefits.some(b => b.trim().toLowerCase() === itemName);
+        return Array.isArray(product.benefits) && product.benefits.some(b => typeof b === 'string' && b.trim().toLowerCase() === itemName);
       case 'ingredient':
-        return Array.isArray(product.keyIngredients) && product.keyIngredients.some(ing => ing.trim().toLowerCase() === itemName);
+        return Array.isArray(product.keyIngredients) && product.keyIngredients.some(ing => typeof ing === 'string' && ing.trim().toLowerCase() === itemName);
       default:
         return false;
     }
@@ -200,19 +201,19 @@ export const TaxonomyProductAssignmentModal: React.FC<TaxonomyProductAssignmentM
               />
             ) : (
               <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-rose-500 to-pink-600 text-white font-black text-base flex items-center justify-center shadow-md shadow-rose-200 uppercase shrink-0">
-                {taxonomyItem.name.slice(0, 2)}
+                {(taxonomyItem.name || '?').slice(0, 2)}
               </div>
             )}
 
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-rose-100 text-rose-700">
-                  {taxonomyItem.type.replace('_', ' ')}
+                  {String(taxonomyItem.type || '').replace('_', ' ')}
                 </span>
-                <span className="text-xs text-slate-400 font-mono">/{taxonomyItem.slug}</span>
+                <span className="text-xs text-slate-400 font-mono">/{taxonomyItem.slug || ''}</span>
               </div>
               <h2 className="text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
-                <span>{taxonomyItem.name}</span>
+                <span>{taxonomyItem.name || 'Unnamed'}</span>
                 {taxonomyItem.nameBN && (
                   <span className="text-sm font-medium text-rose-600 font-bengali">
                     ({taxonomyItem.nameBN})

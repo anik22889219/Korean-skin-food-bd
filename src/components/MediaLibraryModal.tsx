@@ -394,22 +394,22 @@ export const MediaLibraryModal: React.FC<MediaLibraryModalProps> = ({
                               : 'border-pink-50 hover:border-pink-200 hover:scale-[1.02]'
                           }`}
                         >
-                          {isVideo ? (
+                          {isVideo && img.url?.trim() ? (
                             <div className="relative w-full h-full">
-                              <video src={img.url} className="w-full h-full object-cover" muted />
+                              <video src={img.url.trim()} className="w-full h-full object-cover" muted />
                               <div className="absolute top-2 left-2 bg-black/70 text-white text-[9px] font-extrabold px-1.5 py-0.5 rounded flex items-center gap-1">
                                 <Play size={8} className="fill-current" />
                                 <span>Video</span>
                               </div>
                             </div>
-                          ) : (
+                          ) : img.url?.trim() ? (
                             <img 
-                              src={img.url} 
+                              src={img.url.trim()} 
                               alt={img.name} 
                               className="w-full h-full object-cover"
                               referrerPolicy="no-referrer"
                             />
-                          )}
+                          ) : null}
                           
                           {/* Selected Overlay Checkmark */}
                           {isSelected && (

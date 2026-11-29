@@ -2305,7 +2305,7 @@ export const ProductManagement: React.FC = () => {
                       </div>
 
                       <img 
-                        src={p.image} 
+                        src={p.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=400'} 
                         alt={p.name} 
                         className="w-full h-full object-cover rounded-xl group-hover:scale-105 transition-transform duration-300"
                         referrerPolicy="no-referrer"
@@ -2492,7 +2492,7 @@ export const ProductManagement: React.FC = () => {
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
                           <img 
-                            src={p.image} 
+                            src={p.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'} 
                             alt="" 
                             className="w-12 h-12 object-cover rounded-xl border border-pink-100 shrink-0 bg-pink-50/20"
                             referrerPolicy="no-referrer"
@@ -2661,7 +2661,7 @@ export const ProductManagement: React.FC = () => {
                   {/* Product Image */}
                   <div className="w-full sm:w-44 h-44 rounded-2xl overflow-hidden bg-pink-50/20 border border-pink-100/50 relative group flex-shrink-0">
                     <img 
-                      src={selectedProductForPopup.image} 
+                      src={selectedProductForPopup.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=400'} 
                       alt={selectedProductForPopup.name} 
                       className="w-full h-full object-cover" 
                       referrerPolicy="no-referrer" 
@@ -2873,7 +2873,7 @@ export const ProductManagement: React.FC = () => {
                 <div className="flex flex-col sm:flex-row gap-4 items-center">
                   <div className="relative w-24 h-24 rounded-xl overflow-hidden shadow-md border border-pink-100 bg-gray-50 flex-shrink-0">
                     <img 
-                      src={editingProduct.image} 
+                      src={editingProduct.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'} 
                       alt="Product Cover" 
                       className="w-full h-full object-cover"
                       referrerPolicy="no-referrer"
@@ -3640,9 +3640,9 @@ export const ProductManagement: React.FC = () => {
 
                 <div className="flex items-center gap-2 flex-wrap">
                   {/* Gallery Thumbnails */}
-                  {(editingProduct.images || []).map((imgUrl, idx) => (
+                  {(editingProduct.images || []).filter((u) => Boolean(u?.trim())).map((imgUrl, idx) => (
                     <div key={idx} className="relative w-12 h-12 rounded-lg overflow-hidden border border-pink-100 shadow-sm group">
-                      <img src={imgUrl} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                      <img src={imgUrl.trim()} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                       <button
                         type="button"
                         onClick={() => handleRemoveGalleryImage(idx)}
@@ -4128,7 +4128,9 @@ export const ProductManagement: React.FC = () => {
                     <p className="text-[11px] text-gray-500 font-medium">Ready for Gemini Image Processing. Review the snapshot below:</p>
                     
                     <div className="relative max-w-xs mx-auto aspect-square rounded-2xl overflow-hidden border border-pink-100 shadow-md">
-                      <img src={capturedImageBase64} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                      {capturedImageBase64?.trim() && (
+                        <img src={capturedImageBase64.trim()} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                      )}
                       <button
                         type="button"
                         onClick={() => setCapturedImageBase64(null)}
@@ -4480,7 +4482,7 @@ export const ProductManagement: React.FC = () => {
               {/* Product Card Details */}
               <div className="flex gap-4 p-3.5 bg-gray-50/70 border border-gray-150 rounded-2xl items-start">
                 <div className="w-20 h-20 rounded-xl overflow-hidden border border-pink-100 bg-white flex-shrink-0 shadow-sm">
-                  <img src={confirmationProductData.image} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                  <img src={confirmationProductData.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                 </div>
                 <div className="flex-1 space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">

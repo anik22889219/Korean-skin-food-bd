@@ -173,7 +173,7 @@ export const ProductQuickViewModal: React.FC<ProductQuickViewModalProps> = ({
             {/* Thumbnail Image */}
             <div className="relative aspect-square bg-gradient-to-b from-pink-50/40 via-white to-pink-50/20 rounded-2xl overflow-hidden border border-pink-100 flex items-center justify-center">
               <img
-                src={product.image}
+                src={product.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=400'}
                 alt={product.name}
                 className="w-full h-full object-cover"
                 referrerPolicy="no-referrer"

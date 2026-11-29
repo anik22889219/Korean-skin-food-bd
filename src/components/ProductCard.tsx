@@ -110,7 +110,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       <div className="relative aspect-square w-full rounded-xl sm:rounded-2xl overflow-hidden bg-gradient-to-b from-pink-50/40 via-white to-pink-50/20 border border-pink-50/80 mb-2 sm:mb-3">
         {/* Main Product Image */}
         <img
-          src={product.image}
+          src={product.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=400'}
           alt={product.imageAltText || product.name}
           className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-500 ease-out"
           referrerPolicy="no-referrer"

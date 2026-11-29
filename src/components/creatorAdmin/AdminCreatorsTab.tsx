@@ -161,7 +161,7 @@ export const AdminCreatorsTab: React.FC<AdminCreatorsTabProps> = ({
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
                         <img
-                          src={c.profileImage}
+                          src={c.profileImage?.trim() || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80'}
                           alt={c.displayName}
                           className="w-10 h-10 rounded-xl object-cover border border-pink-200 bg-slate-100 shrink-0"
                         />
@@ -284,7 +284,7 @@ export const AdminCreatorsTab: React.FC<AdminCreatorsTabProps> = ({
               <div className="space-y-3">
                 <div className="flex items-start gap-3">
                   <div className="w-12 h-12 rounded-2xl overflow-hidden border border-pink-200 bg-slate-100 shrink-0">
-                    <img src={c.profileImage} alt={c.displayName} className="w-full h-full object-cover" />
+                    <img src={c.profileImage?.trim() || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80'} alt={c.displayName} className="w-full h-full object-cover" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-1">

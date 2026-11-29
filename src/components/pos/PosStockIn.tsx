@@ -538,7 +538,7 @@ export const PosStockIn: React.FC<PosStockInProps> = ({
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <img
-                      src={p.image}
+                      src={p.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'}
                       alt={p.name}
                       className="w-9 h-9 object-cover rounded-lg border border-gray-200 shrink-0"
                       referrerPolicy="no-referrer"
@@ -622,7 +622,7 @@ export const PosStockIn: React.FC<PosStockInProps> = ({
                     {/* Product Info */}
                   <div className="flex items-center gap-3 min-w-0 flex-1">
                     <img
-                      src={item.product.image}
+                      src={item.product.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'}
                       alt={item.product.name}
                       className="w-13 h-13 object-cover rounded-xl border border-gray-200 shadow-2xs shrink-0"
                       referrerPolicy="no-referrer"

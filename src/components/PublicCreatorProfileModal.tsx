@@ -51,7 +51,7 @@ export const PublicCreatorProfileModal: React.FC<PublicCreatorProfileModalProps>
           <div className="flex items-end justify-between -mt-12 mb-4">
             <div className="relative">
               <img
-                src={creator.profileImage}
+                src={creator.profileImage?.trim() || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80'}
                 alt={creator.displayName}
                 className="w-24 h-24 rounded-2xl border-4 border-white object-cover shadow-lg bg-slate-100"
               />

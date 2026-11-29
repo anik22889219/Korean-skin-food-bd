@@ -1908,13 +1908,17 @@ export const AdminSEOPages: React.FC = () => {
 
                 {previewFormat === 'social' && (
                   <div className="max-w-lg mx-auto rounded-xl border border-slate-200 overflow-hidden bg-white">
-                    <div className="aspect-[1.91/1] w-full bg-slate-100 overflow-hidden">
-                      <img
-                        src={previewImageUrl}
-                        alt={ogImageAlt || metaTitle}
-                        className="w-full h-full object-cover"
-                        referrerPolicy="no-referrer"
-                      />
+                    <div className="aspect-[1.91/1] w-full bg-slate-100 overflow-hidden flex items-center justify-center">
+                      {previewImageUrl?.trim() ? (
+                        <img
+                          src={previewImageUrl.trim()}
+                          alt={ogImageAlt || metaTitle}
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <span className="text-xs font-semibold text-slate-400">No OpenGraph image</span>
+                      )}
                     </div>
                     <div className="p-3.5 bg-slate-50 border-t border-slate-200 space-y-1">
                       <span className="text-[10px] font-bold text-slate-400 tracking-wider block">

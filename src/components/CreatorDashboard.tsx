@@ -374,24 +374,24 @@ export const CreatorDashboard: React.FC = () => {
                   <div>
                     {/* Video / Thumbnail Container */}
                     <div className="relative aspect-video bg-slate-900 overflow-hidden group">
-                      {reel.youtubeVideoId || isYouTubeUrl(reel.videoUrl) ? (
+                      {(reel.youtubeVideoId || isYouTubeUrl(reel.videoUrl)) && (reel.thumbnailUrl?.trim() || reel.youtubeVideoId) ? (
                         <img
                           src={
-                            reel.thumbnailUrl ||
-                            (reel.youtubeVideoId ? getYouTubeThumbnailUrl(reel.youtubeVideoId) : '')
+                            reel.thumbnailUrl?.trim() ||
+                            getYouTubeThumbnailUrl(reel.youtubeVideoId!)
                           }
                           alt={reel.caption}
                           className="w-full h-full object-cover opacity-90"
                         />
-                      ) : reel.videoUrl ? (
+                      ) : reel.videoUrl?.trim() ? (
                         <video 
-                          src={reel.videoUrl} 
+                          src={reel.videoUrl.trim()} 
                           className="w-full h-full object-cover opacity-90" 
                           preload="metadata" 
                         />
-                      ) : reel.thumbnailUrl ? (
+                      ) : reel.thumbnailUrl?.trim() ? (
                         <img 
-                          src={reel.thumbnailUrl} 
+                          src={reel.thumbnailUrl.trim()} 
                           alt={reel.caption} 
                           className="w-full h-full object-cover" 
                         />

@@ -1062,8 +1062,8 @@ export const AdminThemeEditor: React.FC = () => {
                 <div className="mt-3 p-4 bg-slate-900 rounded-2xl text-white flex items-center justify-between shadow-md">
                   <div>
                     <span className="text-[9px] uppercase tracking-wider text-pink-400 font-extrabold block mb-1">Live Header Logo Preview</span>
-                    {globalTheme.logoUrl ? (
-                      <img src={globalTheme.logoUrl} alt="Custom Logo" className="h-9 object-contain" />
+                    {globalTheme.logoUrl && globalTheme.logoUrl.trim() !== '' ? (
+                      <img src={globalTheme.logoUrl.trim()} alt="Custom Logo" className="h-9 object-contain" />
                     ) : (
                       <div className="flex items-center gap-2">
                         <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-[#E91E8C] to-purple-600 flex items-center justify-center text-white font-extrabold text-sm">
@@ -2062,9 +2062,9 @@ export const AdminThemeEditor: React.FC = () => {
                                   <span className="w-5 h-5 rounded-full bg-pink-100 text-[#E91E8C] font-mono font-black text-[10px] flex items-center justify-center shrink-0">
                                     {idx + 1}
                                   </span>
-                                  {prod.image && (
+                                  {prod.image?.trim() && (
                                     <img
-                                      src={prod.image}
+                                      src={prod.image.trim()}
                                       alt={prod.name}
                                       className="w-9 h-9 rounded-lg object-cover border border-slate-100 shrink-0"
                                     />

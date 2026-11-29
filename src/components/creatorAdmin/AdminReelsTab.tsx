@@ -173,19 +173,23 @@ export const AdminReelsTab: React.FC<AdminReelsTabProps> = ({
 
                   {/* Video / Thumbnail Container */}
                   <div className="relative aspect-video bg-slate-900 overflow-hidden group">
-                    {reel.youtubeVideoId || isYouTubeUrl(reel.videoUrl) ? (
+                    {(reel.youtubeVideoId || isYouTubeUrl(reel.videoUrl)) && (reel.thumbnailUrl?.trim() || reel.youtubeVideoId) ? (
                       <img
                         src={
-                          reel.thumbnailUrl ||
-                          (reel.youtubeVideoId ? getYouTubeThumbnailUrl(reel.youtubeVideoId) : '')
+                          reel.thumbnailUrl?.trim() ||
+                          getYouTubeThumbnailUrl(reel.youtubeVideoId!)
                         }
                         alt={reel.caption}
                         className="w-full h-full object-cover opacity-90"
                       />
-                    ) : reel.videoUrl ? (
-                      <video src={reel.videoUrl} className="w-full h-full object-cover opacity-90" preload="metadata" />
+                    ) : reel.videoUrl?.trim() ? (
+                      <video src={reel.videoUrl.trim()} className="w-full h-full object-cover opacity-90" preload="metadata" />
+                    ) : reel.thumbnailUrl?.trim() ? (
+                      <img src={reel.thumbnailUrl.trim()} alt={reel.caption} className="w-full h-full object-cover" />
                     ) : (
-                      <img src={reel.thumbnailUrl} alt={reel.caption} className="w-full h-full object-cover" />
+                      <div className="w-full h-full flex items-center justify-center text-slate-500">
+                        <Play size={28} />
+                      </div>
                     )}
 
                     {reel.videoUrl && (

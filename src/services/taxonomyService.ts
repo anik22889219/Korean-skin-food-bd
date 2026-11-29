@@ -805,13 +805,40 @@ class TaxonomyService {
     this.initRealtimeSubscription();
   }
 
+  private normalizeTaxonomyItem(raw: any, docId?: string): TaxonomyItem {
+    const safeName =
+      typeof raw?.name === 'string' && raw.name.trim()
+        ? raw.name.trim()
+        : typeof raw?.title === 'string' && raw.title.trim()
+          ? raw.title.trim()
+          : typeof raw?.label === 'string' && raw.label.trim()
+            ? raw.label.trim()
+            : String(docId || raw?.id || 'Unnamed');
+    const safeSlug =
+      typeof raw?.slug === 'string' && raw.slug.trim()
+        ? raw.slug.trim()
+        : generateTaxonomySlug(safeName);
+    return {
+      ...raw,
+      id: String(docId || raw?.id || ''),
+      name: safeName,
+      slug: safeSlug,
+      isActive: raw?.isActive !== false,
+    } as TaxonomyItem;
+  }
+
   private loadFromLocalStorage(): void {
     if (typeof window === 'undefined') return;
     try {
       const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
       if (saved) {
-        this.cache = JSON.parse(saved);
-        this.isInitialized = true;
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          this.cache = parsed
+            .filter((item) => item && typeof item === 'object')
+            .map((item) => this.normalizeTaxonomyItem(item));
+          this.isInitialized = true;
+        }
       }
     } catch (e) {
       console.warn('[TaxonomyService] Failed to load local cache:', e);
@@ -862,10 +889,9 @@ class TaxonomyService {
         collRef,
         (snapshot) => {
           if (!snapshot.empty) {
-            const items: TaxonomyItem[] = snapshot.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<TaxonomyItem, 'id'>),
-            }));
+            const items: TaxonomyItem[] = snapshot.docs.map((d) =>
+              this.normalizeTaxonomyItem(d.data(), d.id)
+            );
             items.sort((a, b) => (a.displayOrder || 999) - (b.displayOrder || 999));
             this.cache = items;
             this.isInitialized = true;
@@ -923,10 +949,9 @@ class TaxonomyService {
       const collRef = collection(db, TAXONOMIES_COLLECTION);
       const snapshot = await getDocs(collRef);
       if (!snapshot.empty) {
-        const items: TaxonomyItem[] = snapshot.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<TaxonomyItem, 'id'>),
-        }));
+        const items: TaxonomyItem[] = snapshot.docs.map((d) =>
+          this.normalizeTaxonomyItem(d.data(), d.id)
+        );
 
         // Sort by display order
         items.sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
@@ -960,9 +985,9 @@ class TaxonomyService {
     const candidateBase = trimmed.replace(/\s*\([^)]*\)\s*/g, '').trim().toLowerCase();
     const existing = this.getTaxonomiesSync(type);
     const found = existing.find((i) => {
-      const existingName = i.name.toLowerCase().trim();
+      const existingName = (typeof i.name === 'string' ? i.name : '').toLowerCase().trim();
       const existingBase = existingName.replace(/\s*\([^)]*\)\s*/g, '').trim();
-      const existingSlug = (i.slug || '').toLowerCase().trim();
+      const existingSlug = (typeof i.slug === 'string' ? i.slug : '').toLowerCase().trim();
       return (
         existingName === trimmed.toLowerCase() ||
         (candidateSlug && existingSlug === candidateSlug) ||
@@ -1165,28 +1190,28 @@ class TaxonomyService {
             break;
           case 'skin_type': {
             const current = Array.isArray(currentData.skinTypes) ? currentData.skinTypes : [];
-            if (!current.some(s => s.toLowerCase() === taxonomyName.toLowerCase())) {
+            if (!current.some(s => typeof s === 'string' && s.toLowerCase() === taxonomyName.toLowerCase())) {
               updates.skinTypes = [...current, taxonomyName];
             }
             break;
           }
           case 'skin_concern': {
             const current = Array.isArray(currentData.concerns) ? currentData.concerns : [];
-            if (!current.some(c => c.toLowerCase() === taxonomyName.toLowerCase())) {
+            if (!current.some(c => typeof c === 'string' && c.toLowerCase() === taxonomyName.toLowerCase())) {
               updates.concerns = [...current, taxonomyName];
             }
             break;
           }
           case 'target_benefit': {
             const current = Array.isArray(currentData.benefits) ? currentData.benefits : [];
-            if (!current.some(b => b.toLowerCase() === taxonomyName.toLowerCase())) {
+            if (!current.some(b => typeof b === 'string' && b.toLowerCase() === taxonomyName.toLowerCase())) {
               updates.benefits = [...current, taxonomyName];
             }
             break;
           }
           case 'ingredient': {
             const current = Array.isArray(currentData.keyIngredients) ? currentData.keyIngredients : [];
-            if (!current.some(i => i.toLowerCase() === taxonomyName.toLowerCase())) {
+            if (!current.some(i => typeof i === 'string' && i.toLowerCase() === taxonomyName.toLowerCase())) {
               updates.keyIngredients = [...current, taxonomyName];
             }
             break;
@@ -1248,22 +1273,22 @@ class TaxonomyService {
             break;
           case 'skin_type': {
             const current = Array.isArray(currentData.skinTypes) ? currentData.skinTypes : [];
-            updates.skinTypes = current.filter(s => s.toLowerCase() !== taxonomyName.toLowerCase());
+            updates.skinTypes = current.filter(s => typeof s === 'string' && s.toLowerCase() !== taxonomyName.toLowerCase());
             break;
           }
           case 'skin_concern': {
             const current = Array.isArray(currentData.concerns) ? currentData.concerns : [];
-            updates.concerns = current.filter(c => c.toLowerCase() !== taxonomyName.toLowerCase());
+            updates.concerns = current.filter(c => typeof c === 'string' && c.toLowerCase() !== taxonomyName.toLowerCase());
             break;
           }
           case 'target_benefit': {
             const current = Array.isArray(currentData.benefits) ? currentData.benefits : [];
-            updates.benefits = current.filter(b => b.toLowerCase() !== taxonomyName.toLowerCase());
+            updates.benefits = current.filter(b => typeof b === 'string' && b.toLowerCase() !== taxonomyName.toLowerCase());
             break;
           }
           case 'ingredient': {
             const current = Array.isArray(currentData.keyIngredients) ? currentData.keyIngredients : [];
-            updates.keyIngredients = current.filter(i => i.toLowerCase() !== taxonomyName.toLowerCase());
+            updates.keyIngredients = current.filter(i => typeof i === 'string' && i.toLowerCase() !== taxonomyName.toLowerCase());
             break;
           }
         }

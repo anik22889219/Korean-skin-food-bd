@@ -734,9 +734,9 @@ export const Profile: React.FC = () => {
           <div className="flex items-center gap-4">
             <div className="relative">
               <div className="w-18 h-18 sm:w-22 sm:h-22 rounded-3xl p-1 bg-gradient-to-tr from-[#E91E8C] via-pink-400 to-purple-500 shadow-md">
-                {user?.photoURL || profile?.photoURL ? (
+                {(profile?.photoURL?.trim() || user?.photoURL?.trim()) ? (
                   <img 
-                    src={profile?.photoURL || user?.photoURL} 
+                    src={profile?.photoURL?.trim() || user?.photoURL?.trim() || undefined} 
                     alt={profile?.name || 'Avatar'} 
                     className="w-full h-full object-cover rounded-[20px] bg-white" 
                     referrerPolicy="no-referrer"
@@ -1180,7 +1180,7 @@ export const Profile: React.FC = () => {
                 {wishlistProducts.map((p) => (
                   <div key={p.id} className="p-4 rounded-2xl border border-pink-100 flex items-center justify-between gap-3">
                     <Link to={getProductPath(p)} className="flex items-center gap-3 min-w-0">
-                      <img src={p.image} alt={p.name} className="w-14 h-14 rounded-xl object-cover border border-pink-100 shrink-0" />
+                      <img src={p.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'} alt={p.name} className="w-14 h-14 rounded-xl object-cover border border-pink-100 shrink-0" />
                       <div className="min-w-0">
                         <p className="text-xs font-bold text-gray-900 truncate">{p.name}</p>
                         <p className="text-[11px] text-gray-500">{p.brand}</p>
@@ -1219,7 +1219,7 @@ export const Profile: React.FC = () => {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {recentProducts.slice(0, 8).map((p) => (
                   <Link key={p.id} to={getProductPath(p)} className="p-3 rounded-2xl border border-slate-200 hover:border-pink-200 transition space-y-2">
-                    <img src={p.image} alt={p.name} className="w-full h-28 object-cover rounded-xl bg-pink-50/40" />
+                    <img src={p.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'} alt={p.name} className="w-full h-28 object-cover rounded-xl bg-pink-50/40" />
                     <p className="text-xs font-bold text-gray-900 truncate">{p.name}</p>
                     <p className="text-xs font-black text-[#E91E8C] font-mono">৳{getRetailPrice(p).toLocaleString()}</p>
                   </Link>

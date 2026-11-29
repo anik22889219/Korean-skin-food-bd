@@ -641,7 +641,7 @@ export const AdminReportsPage: React.FC = () => {
                       <tr key={idx} className="hover:bg-slate-50 transition">
                         <td className="p-3 font-black text-pink-600">#{idx + 1}</td>
                         <td className="p-3 font-bold text-slate-900 flex items-center gap-2">
-                          <img src={p.image} alt={p.name} className="w-8 h-8 rounded object-cover border" />
+                          <img src={p.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=100'} alt={p.name} className="w-8 h-8 rounded object-cover border" />
                           <span className="truncate max-w-xs">{p.name}</span>
                         </td>
                         <td className="p-3 font-semibold text-slate-600">{p.brand}</td>
@@ -871,7 +871,7 @@ export const AdminReportsPage: React.FC = () => {
                     {products.filter(p => (p.stock || 0) <= 5).map((p) => (
                       <tr key={p.id} className="hover:bg-slate-50 transition">
                         <td className="p-3 font-bold text-slate-900 flex items-center gap-2">
-                          <img src={p.image} alt={p.name} className="w-8 h-8 rounded object-cover border" />
+                          <img src={p.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=100'} alt={p.name} className="w-8 h-8 rounded object-cover border" />
                           <span className="truncate max-w-xs">{p.name}</span>
                         </td>
                         <td className="p-3 text-slate-600 font-semibold">{p.brand}</td>

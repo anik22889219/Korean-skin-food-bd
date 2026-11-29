@@ -652,7 +652,7 @@ export const ProductDetail: React.FC = () => {
       
       {/* Lightbox Modal for Review Photos */}
       <AnimatePresence>
-        {activeLightboxImage && (
+        {activeLightboxImage && activeLightboxImage.trim() !== '' && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -662,7 +662,7 @@ export const ProductDetail: React.FC = () => {
           >
             <div className="relative max-w-4xl max-h-[90vh] w-full flex items-center justify-center">
               <img 
-                src={activeLightboxImage} 
+                src={activeLightboxImage.trim()} 
                 alt="Full preview" 
                 className="max-w-full max-h-[85vh] object-contain rounded-2xl shadow-2xl" 
               />
@@ -2041,9 +2041,9 @@ export const ProductDetail: React.FC = () => {
                     </label>
 
                     {/* Previews of attached photos */}
-                    {newPhotos.map((photo, index) => (
+                    {newPhotos.filter((p) => Boolean(p?.trim())).map((photo, index) => (
                       <div key={index} className="relative w-20 h-20 rounded-2xl overflow-hidden border border-pink-200 shadow-xs group">
-                        <img src={photo} alt={`Upload ${index + 1}`} className="w-full h-full object-cover" />
+                        <img src={photo.trim()} alt={`Upload ${index + 1}`} className="w-full h-full object-cover" />
                         <button
                           type="button"
                           onClick={() => handleRemovePhoto(index)}
@@ -2282,15 +2282,15 @@ export const ProductDetail: React.FC = () => {
                     </p>
 
                     {/* Photos Gallery */}
-                    {rev.photos && rev.photos.length > 0 && (
+                    {rev.photos && rev.photos.filter((u) => Boolean(u?.trim())).length > 0 && (
                       <div className="flex items-center gap-2 overflow-x-auto pt-1">
-                        {rev.photos.map((photoUrl, pIdx) => (
+                        {rev.photos.filter((u) => Boolean(u?.trim())).map((photoUrl, pIdx) => (
                           <div
                             key={pIdx}
                             onClick={() => setActiveLightboxImage(photoUrl)}
                             className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-xl overflow-hidden border border-pink-200 cursor-pointer hover:opacity-90 transition shrink-0 group"
                           >
-                            <img src={photoUrl} alt={`Review photo ${pIdx + 1}`} className="w-full h-full object-cover" />
+                            <img src={photoUrl.trim()} alt={`Review photo ${pIdx + 1}`} className="w-full h-full object-cover" />
                             <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white">
                               <ImageIcon size={16} />
                             </div>

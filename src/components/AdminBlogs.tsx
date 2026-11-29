@@ -891,7 +891,7 @@ export const AdminBlogs: React.FC = () => {
                           className="p-2.5 rounded-xl border border-slate-200 bg-white space-y-1.5"
                         >
                           <img
-                            src={p.image}
+                            src={p.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'}
                             alt={p.name}
                             referrerPolicy="no-referrer"
                             className="w-full aspect-square object-cover rounded-lg bg-slate-50"
@@ -1668,7 +1668,7 @@ export const AdminBlogs: React.FC = () => {
                           className="inline-flex items-center gap-1.5 px-2 py-1 bg-pink-50 border border-pink-200 text-slate-800 rounded-lg text-[11px] font-semibold max-w-full"
                         >
                           <img
-                            src={p.image}
+                            src={p.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=100'}
                             alt={p.name}
                             referrerPolicy="no-referrer"
                             className="w-4 h-4 rounded object-cover shrink-0"
@@ -1717,7 +1717,7 @@ export const AdminBlogs: React.FC = () => {
                             }`}
                           >
                             <img
-                              src={product.image}
+                              src={product.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=100'}
                               alt={product.name}
                               referrerPolicy="no-referrer"
                               className="w-9 h-9 rounded-lg object-cover border border-slate-100 shrink-0 bg-slate-50"

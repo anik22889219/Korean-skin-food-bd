@@ -161,19 +161,19 @@ export const AdminTaxonomyManagement: React.FC = () => {
 
     products.forEach((p) => {
       // Brand
-      if (p.brand) {
+      if (typeof p.brand === 'string' && p.brand.trim()) {
         const key = `brand:${p.brand.trim().toLowerCase()}`;
         map.set(key, (map.get(key) || 0) + 1);
       }
       // Category
-      if (p.category) {
+      if (typeof p.category === 'string' && p.category.trim()) {
         const key = `category:${p.category.trim().toLowerCase()}`;
         map.set(key, (map.get(key) || 0) + 1);
       }
       // Skin Types
       if (Array.isArray(p.skinTypes)) {
         p.skinTypes.forEach((st) => {
-          if (st) {
+          if (typeof st === 'string' && st.trim()) {
             const key = `skin_type:${st.trim().toLowerCase()}`;
             map.set(key, (map.get(key) || 0) + 1);
           }
@@ -182,7 +182,7 @@ export const AdminTaxonomyManagement: React.FC = () => {
       // Concerns
       if (Array.isArray(p.concerns)) {
         p.concerns.forEach((c) => {
-          if (c) {
+          if (typeof c === 'string' && c.trim()) {
             const key = `skin_concern:${c.trim().toLowerCase()}`;
             map.set(key, (map.get(key) || 0) + 1);
           }
@@ -191,21 +191,21 @@ export const AdminTaxonomyManagement: React.FC = () => {
       // Benefits
       if (Array.isArray(p.benefits)) {
         p.benefits.forEach((b) => {
-          if (b) {
+          if (typeof b === 'string' && b.trim()) {
             const key = `target_benefit:${b.trim().toLowerCase()}`;
             map.set(key, (map.get(key) || 0) + 1);
           }
         });
       }
       // Routine Step
-      if (p.routineStep) {
+      if (typeof p.routineStep === 'string' && p.routineStep.trim()) {
         const key = `routine_step:${p.routineStep.trim().toLowerCase()}`;
         map.set(key, (map.get(key) || 0) + 1);
       }
       // Ingredients
       if (Array.isArray(p.keyIngredients)) {
         p.keyIngredients.forEach((ing) => {
-          if (ing) {
+          if (typeof ing === 'string' && ing.trim()) {
             const key = `ingredient:${ing.trim().toLowerCase()}`;
             map.set(key, (map.get(key) || 0) + 1);
           }
@@ -217,28 +217,49 @@ export const AdminTaxonomyManagement: React.FC = () => {
   }, [products]);
 
   const getItemProductCount = (item: TaxonomyItem): number => {
-    const key = `${item.type}:${item.name.trim().toLowerCase()}`;
+    const rawName = typeof item?.name === 'string' ? item.name.trim() : '';
+    if (!rawName) return 0;
+
+    const targetName = rawName.toLowerCase();
+    const key = `${item.type}:${targetName}`;
     const direct = productUsageMap.get(key) || 0;
     if (direct > 0) return direct;
 
-    const targetName = item.name.toLowerCase().trim();
     let count = 0;
     products.forEach((p) => {
-      if (item.type === 'brand' && p.brand && p.brand.toLowerCase().includes(targetName)) {
+      if (item.type === 'brand' && typeof p.brand === 'string' && p.brand.toLowerCase().includes(targetName)) {
         count++;
-      } else if (item.type === 'category' && p.category && p.category.toLowerCase().includes(targetName)) {
+      } else if (item.type === 'category' && typeof p.category === 'string' && p.category.toLowerCase().includes(targetName)) {
         count++;
-      } else if (item.type === 'skin_type' && Array.isArray(p.skinTypes) && p.skinTypes.some(s => s.toLowerCase().includes(targetName) || targetName.includes(s.toLowerCase()))) {
+      } else if (
+        item.type === 'skin_type' &&
+        Array.isArray(p.skinTypes) &&
+        p.skinTypes.some((s) => typeof s === 'string' && (s.toLowerCase().includes(targetName) || targetName.includes(s.toLowerCase())))
+      ) {
         count++;
-      } else if (item.type === 'skin_concern' && Array.isArray(p.concerns) && p.concerns.some(c => c.toLowerCase().includes(targetName) || targetName.includes(c.toLowerCase()))) {
+      } else if (
+        item.type === 'skin_concern' &&
+        Array.isArray(p.concerns) &&
+        p.concerns.some((c) => typeof c === 'string' && (c.toLowerCase().includes(targetName) || targetName.includes(c.toLowerCase())))
+      ) {
         count++;
-      } else if (item.type === 'target_benefit' && Array.isArray(p.benefits) && p.benefits.some(b => b.toLowerCase().includes(targetName) || targetName.includes(b.toLowerCase()))) {
+      } else if (
+        item.type === 'target_benefit' &&
+        Array.isArray(p.benefits) &&
+        p.benefits.some((b) => typeof b === 'string' && (b.toLowerCase().includes(targetName) || targetName.includes(b.toLowerCase())))
+      ) {
         count++;
-      } else if (item.type === 'routine_step' && p.routineStep && (p.routineStep.toLowerCase().includes(targetName) || targetName.includes(p.routineStep.toLowerCase()))) {
+      } else if (
+        item.type === 'routine_step' &&
+        typeof p.routineStep === 'string' &&
+        (p.routineStep.toLowerCase().includes(targetName) || targetName.includes(p.routineStep.toLowerCase()))
+      ) {
         count++;
       } else if (item.type === 'ingredient') {
-        const inKey = Array.isArray(p.keyIngredients) && p.keyIngredients.some(i => i.toLowerCase().includes(targetName) || targetName.includes(i.toLowerCase()));
-        const inDesc = p.description && p.description.toLowerCase().includes(targetName);
+        const inKey =
+          Array.isArray(p.keyIngredients) &&
+          p.keyIngredients.some((i) => typeof i === 'string' && (i.toLowerCase().includes(targetName) || targetName.includes(i.toLowerCase())));
+        const inDesc = typeof p.description === 'string' && p.description.toLowerCase().includes(targetName);
         if (inKey || inDesc) count++;
       }
     });
@@ -277,10 +298,10 @@ export const AdminTaxonomyManagement: React.FC = () => {
       const q = searchQuery.toLowerCase().trim();
       result = result.filter(
         (i) =>
-          i.name.toLowerCase().includes(q) ||
-          (i.nameBN && i.nameBN.toLowerCase().includes(q)) ||
-          i.slug.toLowerCase().includes(q) ||
-          (i.description && i.description.toLowerCase().includes(q))
+          (typeof i.name === 'string' && i.name.toLowerCase().includes(q)) ||
+          (typeof i.nameBN === 'string' && i.nameBN.toLowerCase().includes(q)) ||
+          (typeof i.slug === 'string' && i.slug.toLowerCase().includes(q)) ||
+          (typeof i.description === 'string' && i.description.toLowerCase().includes(q))
       );
     }
 
@@ -299,7 +320,7 @@ export const AdminTaxonomyManagement: React.FC = () => {
   const activeTabStats = useMemo(() => {
     const total = tabItems.length;
     const active = tabItems.filter((i) => i.isActive).length;
-    const missingBN = tabItems.filter((i) => !i.nameBN || !i.nameBN.trim()).length;
+    const missingBN = tabItems.filter((i) => typeof i.nameBN !== 'string' || !i.nameBN.trim()).length;
     const totalLinkedProds = tabItems.reduce((acc, i) => acc + getItemProductCount(i), 0);
 
     return { total, active, missingBN, totalLinkedProds };
@@ -1041,20 +1062,20 @@ export const AdminTaxonomyManagement: React.FC = () => {
                       {item.image ? (
                         <img
                           src={item.image}
-                          alt={item.name}
+                          alt={item.name || 'Taxonomy item'}
                           className="w-11 h-11 rounded-xl object-contain bg-slate-50 border border-slate-100 p-1"
                           referrerPolicy="no-referrer"
                         />
                       ) : (
                         <div className="w-11 h-11 rounded-xl bg-gradient-to-tr from-slate-100 to-slate-200 text-slate-700 font-bold text-sm flex items-center justify-center border border-slate-200/60 uppercase">
-                          {item.name.slice(0, 2)}
+                          {(item.name || '?').slice(0, 2)}
                         </div>
                       )}
 
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <h3 className="text-sm font-bold text-slate-900 truncate" title={item.name}>
-                            {item.name}
+                          <h3 className="text-sm font-bold text-slate-900 truncate" title={item.name || 'Unnamed'}>
+                            {item.name || 'Unnamed'}
                           </h3>
                           {item.isFeatured && (
                             <span title="Featured on Storefront" className="text-amber-500 shrink-0 text-xs">
@@ -1327,20 +1348,20 @@ export const AdminTaxonomyManagement: React.FC = () => {
                         {item.image ? (
                           <img
                             src={item.image}
-                            alt={item.name}
+                            alt={item.name || 'Taxonomy item'}
                             className="w-8 h-8 rounded-lg object-contain bg-slate-50 border border-slate-200 p-0.5"
                             referrerPolicy="no-referrer"
                           />
                         ) : (
                           <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 font-bold text-[10px] flex items-center justify-center uppercase border border-slate-200">
-                            {item.name.slice(0, 2)}
+                            {(item.name || '?').slice(0, 2)}
                           </div>
                         )}
                       </td>
 
                       {/* Name & Bengali translation */}
                       <td className="py-3 px-4">
-                        <div className="font-semibold text-slate-900">{item.name}</div>
+                        <div className="font-semibold text-slate-900">{item.name || 'Unnamed'}</div>
                         {item.nameBN ? (
                           <div className="text-[11px] text-rose-600 font-bengali">{item.nameBN}</div>
                         ) : (

@@ -100,8 +100,8 @@ export const Footer: React.FC = () => {
           {/* Brand Info & Social Links - 3 Cols */}
           <div className="sm:col-span-2 lg:col-span-3 space-y-4">
             <Link to="/" className="flex items-center gap-2.5 group">
-              {globalTheme.logoUrl ? (
-                <img src={globalTheme.logoUrl} alt={globalTheme.logoText} className="h-9 object-contain" />
+              {globalTheme.logoUrl && globalTheme.logoUrl.trim() !== '' ? (
+                <img src={globalTheme.logoUrl.trim()} alt={globalTheme.logoText} className="h-9 object-contain" />
               ) : (
                 <>
                   <div className="w-9 h-9 bg-[#E91E8C] rounded-full flex items-center justify-center shadow-md shadow-[#E91E8C]/25 border border-[#FF62B2]">

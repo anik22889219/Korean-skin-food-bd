@@ -757,7 +757,7 @@ export const AdminYouTubeShortsTab: React.FC<AdminYouTubeShortsTabProps> = ({
                               className="flex items-center gap-2 bg-white rounded-lg p-1.5"
                             >
                               <img
-                                src={prod.image}
+                                src={prod.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'}
                                 alt={prod.name}
                                 referrerPolicy="no-referrer"
                                 className="w-7 h-7 rounded object-cover bg-slate-100 shrink-0"
@@ -923,7 +923,7 @@ export const AdminYouTubeShortsTab: React.FC<AdminYouTubeShortsTabProps> = ({
                     }`}
                   >
                     <img
-                      src={prod.image}
+                      src={prod.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'}
                       alt={prod.name}
                       referrerPolicy="no-referrer"
                       className="w-11 h-11 rounded-xl object-cover bg-white shrink-0"

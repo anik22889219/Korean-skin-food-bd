@@ -305,7 +305,7 @@ export const ImageSearchModal: React.FC<ImageSearchModalProps> = ({
                           }}
                         >
                           <img
-                            src={product.image}
+                            src={product.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'}
                             alt={product.name}
                             className="w-12 h-12 object-cover rounded-xl bg-slate-100 border border-slate-200 shrink-0"
                           />
@@ -390,7 +390,7 @@ export const ImageSearchModal: React.FC<ImageSearchModalProps> = ({
                         }}
                       >
                         <img
-                          src={product.image}
+                          src={product.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'}
                           alt={product.name}
                           className="w-10 h-10 object-cover rounded-lg bg-slate-100 shrink-0"
                         />
@@ -568,7 +568,7 @@ export const ImageSearchModal: React.FC<ImageSearchModalProps> = ({
                                 className="p-4 bg-white rounded-xl border border-slate-200 hover:border-rose-300 hover:shadow-md transition-all flex items-center gap-4 group"
                               >
                                 <img
-                                  src={product.image}
+                                  src={product.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'}
                                   alt={product.name}
                                   className="w-16 h-16 object-cover rounded-lg bg-slate-100 shrink-0"
                                 />

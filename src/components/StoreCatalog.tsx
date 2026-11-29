@@ -158,7 +158,7 @@ const YouTubeShortCard: React.FC<YouTubeShortCardProps> = React.memo(({
                 className="w-full flex items-center gap-2.5 p-1.5 rounded-xl bg-[#fff8f5] hover:bg-pink-50 transition text-left cursor-pointer group"
               >
                 <img
-                  src={prod.image}
+                  src={prod.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=200'}
                   alt={prod.name}
                   referrerPolicy="no-referrer"
                   className="w-10 h-10 rounded-lg object-cover bg-white shrink-0"
@@ -1710,7 +1710,7 @@ const BrandLogoWordmark: React.FC<{ brandName: string }> = ({ brandName }) => {
             onTouchStart={() => setSjIsHovered(true)}
             onTouchEnd={() => setSjIsHovered(false)}
           >
-            {photos.map((p, idx) => (
+            {photos.filter((p) => Boolean(p?.imageUrl?.trim())).map((p, idx) => (
               <div
                 key={p.id || idx}
                 onClick={() => setSelectedLightboxPhoto({ photo: p, index: idx })}
@@ -1718,7 +1718,7 @@ const BrandLogoWordmark: React.FC<{ brandName: string }> = ({ brandName }) => {
                 title="Click to view full image"
               >
                 <img
-                  src={p.imageUrl}
+                  src={p.imageUrl.trim()}
                   alt={p.altText || `Community photo ${idx + 1}`}
                   className="w-full h-full object-cover group-hover:scale-108 transition duration-500"
                   referrerPolicy="no-referrer"
@@ -2153,16 +2153,18 @@ const BrandLogoWordmark: React.FC<{ brandName: string }> = ({ brandName }) => {
               )}
 
               {/* The Full Image */}
-              <motion.img
-                key={selectedLightboxPhoto.photo.imageUrl}
-                src={selectedLightboxPhoto.photo.imageUrl}
-                alt={selectedLightboxPhoto.photo.altText || 'Full size community photo'}
-                initial={{ opacity: 0, scale: 0.92 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.92 }}
-                transition={{ duration: 0.25 }}
-                className="max-h-[75vh] sm:max-h-[82vh] max-w-full object-contain rounded-2xl shadow-2xl border border-white/10 select-none"
-              />
+              {selectedLightboxPhoto.photo.imageUrl?.trim() && (
+                <motion.img
+                  key={selectedLightboxPhoto.photo.imageUrl}
+                  src={selectedLightboxPhoto.photo.imageUrl.trim()}
+                  alt={selectedLightboxPhoto.photo.altText || 'Full size community photo'}
+                  initial={{ opacity: 0, scale: 0.92 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.92 }}
+                  transition={{ duration: 0.25 }}
+                  className="max-h-[75vh] sm:max-h-[82vh] max-w-full object-contain rounded-2xl shadow-2xl border border-white/10 select-none"
+                />
+              )}
 
               {/* Next Button inside Lightbox */}
               {(theme.sharedJourney?.photos?.length || 0) > 1 && (

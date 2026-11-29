@@ -637,12 +637,12 @@ export const AdminTestimonials: React.FC = () => {
                       {rev.comment}
                     </p>
 
-                    {rev.photos && rev.photos.length > 0 && (
+                    {rev.photos && rev.photos.filter((p) => Boolean(p?.trim())).length > 0 && (
                       <div className="flex items-center gap-2 flex-wrap">
-                        {rev.photos.map((photo, idx) => (
+                        {rev.photos.filter((p) => Boolean(p?.trim())).map((photo, idx) => (
                           <img
                             key={idx}
-                            src={photo}
+                            src={photo.trim()}
                             alt={`Review ${idx + 1}`}
                             className="w-14 h-14 object-cover rounded-xl border border-slate-200"
                             referrerPolicy="no-referrer"

@@ -99,12 +99,12 @@ const ReelPreviewCard: React.FC<{ reel: ReelItem }> = ({ reel }) => {
         className="relative aspect-[9/13] rounded-xl overflow-hidden bg-slate-900 cursor-pointer"
         onClick={isDirectVideo ? togglePlay : undefined}
       >
-        {isDirectVideo ? (
+        {isDirectVideo && reel.videoUrl?.trim() ? (
           <>
             <video
               ref={videoRef}
-              src={reel.videoUrl}
-              poster={reel.coverUrl}
+              src={reel.videoUrl.trim()}
+              poster={reel.coverUrl?.trim() || undefined}
               autoPlay
               muted={isMuted}
               loop
@@ -554,7 +554,7 @@ export const AdminSocial: React.FC = () => {
 
                 {selectedProduct && (
                   <div className="border border-gray-100 rounded-lg overflow-hidden bg-gray-50">
-                    <img src={selectedProduct.image} alt="" className="w-full h-44 object-cover" referrerPolicy="no-referrer" />
+                    <img src={selectedProduct.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=400'} alt="" className="w-full h-44 object-cover" referrerPolicy="no-referrer" />
                     <div className="p-3 bg-[#f2f3f5] border-t border-gray-150 flex justify-between items-center text-[11px]">
                       <div>
                         <span className="text-[9px] text-gray-500 uppercase font-bold tracking-wide">{selectedProduct.brand}</span>
@@ -592,7 +592,7 @@ export const AdminSocial: React.FC = () => {
 
                 {selectedProduct && (
                   <div className="aspect-square bg-gray-50">
-                    <img src={selectedProduct.image} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                    <img src={selectedProduct.image?.trim() || 'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&q=80&w=400'} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                   </div>
                 )}
 
@@ -835,9 +835,9 @@ export const AdminSocial: React.FC = () => {
                 </div>
 
                 {/* Poster Preview */}
-                {reel.coverUrl && (
+                {reel.coverUrl?.trim() && (
                   <div className="mt-2 h-24 rounded-xl overflow-hidden bg-slate-900 border border-slate-200 relative">
-                    <img src={reel.coverUrl} alt="" className="w-full h-full object-cover opacity-80" referrerPolicy="no-referrer" />
+                    <img src={reel.coverUrl.trim()} alt="" className="w-full h-full object-cover opacity-80" referrerPolicy="no-referrer" />
                     <div className="absolute inset-0 flex items-center justify-center text-white bg-black/30">
                       <div className="w-8 h-8 rounded-full bg-[#E91E8C] flex items-center justify-center shadow">
                         <Play size={14} className="ml-0.5" />
