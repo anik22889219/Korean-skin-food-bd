@@ -799,7 +799,6 @@ export const MainLayout: React.FC = () => {
                   </div>
                   <button 
                     onClick={() => {
-                      analytics.trackBeginCheckout(cart, calculateCartSubtotal());
                       setCheckoutStep('cart');
                       setIsCartOpen(false);
                       navigate('/checkout');
