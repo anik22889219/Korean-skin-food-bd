@@ -46,7 +46,7 @@ export const DEFAULT_TRACKING_SETTINGS: TrackingSettings = {
   },
   metaPixel: {
     enabled: true,
-    pixelId: '1181966473667367',
+    pixelId: '1181966467366737',
   },
   metaCapi: {
     enabled: true,
