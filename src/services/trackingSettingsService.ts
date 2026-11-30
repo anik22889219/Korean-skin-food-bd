@@ -167,7 +167,7 @@ class TrackingSettingsService {
       },
       metaPixel: {
         enabled: incoming.metaPixel?.enabled ?? DEFAULT_TRACKING_SETTINGS.metaPixel.enabled,
-        pixelId: (incoming.metaPixel?.pixelId || DEFAULT_TRACKING_SETTINGS.metaPixel.pixelId).trim(),
+        pixelId: (incoming.metaPixel?.pixelId?.trim() === '1181966473667367' ? DEFAULT_TRACKING_SETTINGS.metaPixel.pixelId : (incoming.metaPixel?.pixelId || DEFAULT_TRACKING_SETTINGS.metaPixel.pixelId).trim()),
       },
       metaCapi: {
         enabled: incoming.metaCapi?.enabled ?? DEFAULT_TRACKING_SETTINGS.metaCapi.enabled,
