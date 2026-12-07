@@ -516,20 +516,62 @@ service cloud.firestore {
       allow write: if isAdminOrSuperAdmin();
     }
 
+    function isApprovedWholesaler() {
+      return isSignedIn() && (
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.wholesaleAccess == true) ||
+        (exists(/databases/$(database)/documents/wholesale_customers/$(request.auth.uid)) &&
+         (get(/databases/$(database)/documents/wholesale_customers/$(request.auth.uid)).data.wholesaleAccess == true ||
+          get(/databases/$(database)/documents/wholesale_customers/$(request.auth.uid)).data.status == 'active'))
+      );
+    }
+
+    function isValidWholesaleOrderId(orderId) {
+      return orderId.matches('^[a-zA-Z0-9_\\-]{4,128}$');
+    }
+
+    function isValidWholesalerOrderCreate(data, orderId) {
+      return data.keys().hasAll([
+          'id', 'orderNumber', 'userId', 'customer', 'items',
+          'totalUnits', 'totalWholesaleCost', 'totalCODValue', 'totalProfit',
+          'deliveryCharge', 'finalAmount', 'paidAmount', 'dueAmount',
+          'checkoutInfo', 'status', 'paymentStatus', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == orderId &&
+        data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 64 &&
+        data.userId is string && data.userId == request.auth.uid &&
+        data.customer is map &&
+        data.items is list && data.items.size() > 0 && data.items.size() <= 100 &&
+        data.totalUnits is number && data.totalUnits > 0 &&
+        data.totalWholesaleCost is number && data.totalWholesaleCost >= 0 &&
+        data.totalCODValue is number && data.totalCODValue >= 0 &&
+        data.totalProfit is number &&
+        data.deliveryCharge is number && data.deliveryCharge >= 0 &&
+        data.finalAmount is number && data.finalAmount >= 0 &&
+        data.paidAmount is number && data.paidAmount == 0 &&
+        data.dueAmount is number && data.dueAmount >= 0 &&
+        data.checkoutInfo is map &&
+        data.status == 'pending' &&
+        data.paymentStatus == 'unpaid' &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
     match /wholesale_orders/{orderId} {
       allow read: if isStaff() || (
         isSignedIn() && (
-          resource == null || 
-          resource.data.userId == request.auth.uid || 
+          resource == null ||
+          resource.data.userId == request.auth.uid ||
           resource.data.customerId == request.auth.uid ||
-          resource.data.wholesaleCustomerId == request.auth.uid
+          resource.data.wholesaleCustomerId == request.auth.uid ||
+          ('customer' in resource.data && resource.data.customer is map && resource.data.customer.userId == request.auth.uid)
         )
       );
       allow create: if isStaff() || (
         isSignedIn() &&
-        request.resource.data.userId == request.auth.uid &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.wholesaleAccess == true
+        isValidWholesaleOrderId(orderId) &&
+        isValidWholesalerOrderCreate(request.resource.data, orderId) &&
+        isApprovedWholesaler()
       );
       allow update, delete: if isStaff();
     }

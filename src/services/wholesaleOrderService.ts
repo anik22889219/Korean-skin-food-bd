@@ -35,6 +35,7 @@ export interface CreateWholesaleOrderItemInput {
 
 export interface CreateAdminWholesaleOrderParams {
   customerId: string;
+  orderDate?: string;
   customerName?: string;
   businessName?: string;
   phone?: string;
@@ -44,6 +45,17 @@ export interface CreateAdminWholesaleOrderParams {
     deliveryPhone: string;
     deliveryAddress: string;
     courier?: string;
+    orderNote?: string;
+  };
+  checkoutInfo?: {
+    checkoutType: 'COD' | 'PARCEL' | 'COD_DIRECT' | 'PARCEL_COURIER';
+    deliveryName?: string;
+    deliveryPhone?: string;
+    deliveryAddress?: string;
+    courier?: string;
+    parcelId?: string;
+    velouriaId?: string;
+    codPrice?: number;
     orderNote?: string;
   };
   deliveryCharge?: number;
@@ -108,7 +120,10 @@ export const wholesaleOrderService = {
       body: JSON.stringify(params)
     });
 
-    const data: CreateWholesaleOrderResult = await response.json();
+    const data: CreateWholesaleOrderResult = await response.json().catch(() => ({
+      success: false,
+      error: `Server responded with status ${response.status}`
+    }));
 
     if (!response.ok || !data.success || !data.order) {
       const errorMsg = data.error || data.message || `Server responded with status ${response.status}`;
@@ -158,7 +173,10 @@ export const wholesaleOrderService = {
       })
     });
 
-    const data: CreateWholesaleOrderResult = await response.json();
+    const data: CreateWholesaleOrderResult = await response.json().catch(() => ({
+      success: false,
+      error: `Server responded with status ${response.status}`
+    }));
 
     if (!response.ok || !data.success || !data.order) {
       const errorMsg = data.error || data.message || `Server responded with status ${response.status}`;

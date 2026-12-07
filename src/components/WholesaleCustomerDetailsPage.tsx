@@ -640,13 +640,25 @@ export function WholesaleCustomerDetailsPage() {
                   ) : (
                     <>
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-slate-500">Parcel ID / Velouria ID:</span>
-                        <span className="font-mono font-bold text-slate-800">
-                          {(selectedOrder.checkoutInfo as any).parcelId || (selectedOrder.checkoutInfo as any).velouriaId || 'N/A'}
+                        <span className="font-bold text-slate-500">Parcel ID / Tracking:</span>
+                        <span className="font-mono font-bold text-purple-700">
+                          {(selectedOrder.checkoutInfo as any).parcelId || 'N/A'}
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-slate-500">Recipient Name:</span>
+                        <span className="font-bold text-slate-500">Velouria ID / Reference:</span>
+                        <span className="font-mono font-bold text-slate-800">
+                          {(selectedOrder.checkoutInfo as any).velouriaId || 'N/A'}
+                        </span>
+                      </div>
+                      {(selectedOrder.checkoutInfo as any).courier && (
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-slate-500">Courier Partner:</span>
+                          <span className="font-semibold text-slate-800">{(selectedOrder.checkoutInfo as any).courier}</span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-500">Customer Name on Parcel:</span>
                         <span className="font-semibold text-slate-800">{(selectedOrder.checkoutInfo as any).deliveryName || 'N/A'}</span>
                       </div>
                     </>

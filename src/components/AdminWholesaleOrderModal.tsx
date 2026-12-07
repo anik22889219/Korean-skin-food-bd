@@ -24,7 +24,11 @@ import {
   Download,
   ArrowRight,
   ShieldAlert,
-  ChevronDown
+  ChevronDown,
+  PackageCheck,
+  Check,
+  Hash,
+  Info
 } from 'lucide-react';
 import { wholesaleOrderToOrder } from '../utils/invoicePaper';
 import { downloadInvoicePDF, printInvoice } from '../utils/invoicePdf';
@@ -66,12 +70,24 @@ export function AdminWholesaleOrderModal({
   // Order Items
   const [orderItems, setOrderItems] = useState<OrderItemEntry[]>([]);
 
-  // Shipping & Logistics State
+  // Checkout Type & Shipping / Logistics State
+  const [checkoutType, setCheckoutType] = useState<'COD_DIRECT' | 'PARCEL_COURIER'>('COD_DIRECT');
+
+  // Type 1: COD Delivery Fields
   const [deliveryName, setDeliveryName] = useState('');
   const [deliveryPhone, setDeliveryPhone] = useState('');
   const [deliveryAddress, setDeliveryAddress] = useState('');
+  const [codPriceInput, setCodPriceInput] = useState<string>('');
   const [courier, setCourier] = useState('Steadfast');
   const [orderNote, setOrderNote] = useState('');
+
+  // Type 2: Parcel / Courier Fields
+  const [parcelId, setParcelId] = useState('');
+  const [velouriaId, setVelouriaId] = useState('');
+  const [parcelCustomerName, setParcelCustomerName] = useState('');
+  const [parcelCourier, setParcelCourier] = useState('Steadfast');
+  const [parcelCodPrice, setParcelCodPrice] = useState<string>('');
+  const [parcelNote, setParcelNote] = useState('');
 
   // Financials & Payment State
   const [deliveryCharge, setDeliveryCharge] = useState<number>(0);
@@ -114,7 +130,15 @@ export function AdminWholesaleOrderModal({
     }
 
     // Reset Form
+    setCheckoutType('COD_DIRECT');
     setOrderItems([]);
+    setCodPriceInput('');
+    setParcelId('');
+    setVelouriaId('');
+    setParcelCustomerName('');
+    setParcelCourier('Steadfast');
+    setParcelCodPrice('');
+    setParcelNote('');
     setDeliveryCharge(0);
     setDiscount(0);
     setPaidAmount(0);
@@ -272,6 +296,13 @@ export function AdminWholesaleOrderModal({
     setPaidAmount(0);
   };
 
+  // Live COD Selling Price & Wholesaler Margin Calculation
+  const activeCodPriceRaw = checkoutType === 'COD_DIRECT' ? codPriceInput : parcelCodPrice;
+  const parsedCodPrice = activeCodPriceRaw.trim() !== '' && !isNaN(Number(activeCodPriceRaw))
+    ? Math.max(0, Number(activeCodPriceRaw))
+    : 0;
+  const estimatedWholesalerMargin = parsedCodPrice - itemsSubtotal;
+
   // Submit Order
   const handleSubmitOrder = async () => {
     if (!selectedCustomer) {
@@ -282,19 +313,42 @@ export function AdminWholesaleOrderModal({
       setErrorMessage('Please add at least one product to the order.');
       return;
     }
-    if (!deliveryName.trim()) {
-      setErrorMessage('Delivery recipient name is required.');
-      return;
-    }
-    if (!deliveryPhone.trim()) {
-      setErrorMessage('Delivery recipient phone is required.');
-      return;
+
+    const isParcelMode = checkoutType === 'PARCEL_COURIER';
+
+    if (isParcelMode) {
+      if (!parcelId.trim()) {
+        setErrorMessage('Parcel ID / Courier Tracking Code is required for Parcel / Courier orders.');
+        return;
+      }
+      if (!velouriaId.trim()) {
+        setErrorMessage('Velouria ID / Platform Reference is required for Parcel / Courier orders.');
+        return;
+      }
+      if (!parcelCustomerName.trim()) {
+        setErrorMessage('Customer Name on Parcel is required.');
+        return;
+      }
+    } else {
+      if (!deliveryName.trim()) {
+        setErrorMessage('Delivery recipient name is required.');
+        return;
+      }
+      if (!deliveryPhone.trim()) {
+        setErrorMessage('Delivery recipient phone is required.');
+        return;
+      }
     }
 
     setErrorMessage(null);
     setIsSubmitting(true);
 
     try {
+      const effectiveNote = isParcelMode ? parcelNote.trim() : orderNote.trim();
+      const explicitCodVal = activeCodPriceRaw.trim() !== '' && !isNaN(Number(activeCodPriceRaw))
+        ? Math.max(0, Number(activeCodPriceRaw))
+        : undefined;
+
       const params = {
         customerId: selectedCustomer.id,
         customerName: selectedCustomer.name,
@@ -310,20 +364,47 @@ export function AdminWholesaleOrderModal({
           barcode: it.product.barcode,
           image: it.product.image
         })),
-        shippingAddress: {
-          deliveryName: deliveryName.trim(),
-          deliveryPhone: deliveryPhone.trim(),
-          deliveryAddress: deliveryAddress.trim(),
-          courier,
-          orderNote: orderNote.trim()
-        },
+        shippingAddress: isParcelMode
+          ? {
+              deliveryName: parcelCustomerName.trim(),
+              deliveryPhone: selectedCustomer.phone || '',
+              deliveryAddress: '',
+              courier: parcelCourier,
+              orderNote: effectiveNote
+            }
+          : {
+              deliveryName: deliveryName.trim(),
+              deliveryPhone: deliveryPhone.trim(),
+              deliveryAddress: deliveryAddress.trim(),
+              courier,
+              orderNote: effectiveNote
+            },
+        checkoutInfo: isParcelMode
+          ? {
+              checkoutType: 'PARCEL' as const,
+              parcelId: parcelId.trim(),
+              velouriaId: velouriaId.trim(),
+              deliveryName: parcelCustomerName.trim(),
+              courier: parcelCourier,
+              ...(explicitCodVal !== undefined ? { codPrice: explicitCodVal } : {}),
+              orderNote: effectiveNote
+            }
+          : {
+              checkoutType: 'COD' as const,
+              deliveryName: deliveryName.trim(),
+              deliveryPhone: deliveryPhone.trim(),
+              deliveryAddress: deliveryAddress.trim(),
+              courier,
+              ...(explicitCodVal !== undefined ? { codPrice: explicitCodVal } : {}),
+              orderNote: effectiveNote
+            },
         deliveryCharge: Number(deliveryCharge || 0),
         discount: Number(discount || 0),
         paidAmount: Number(paidAmount || 0),
         paymentMethod,
         paymentReference: paymentReference.trim(),
         status: orderStatus,
-        notes: orderNote.trim(),
+        notes: effectiveNote,
         createdBy: 'Super Admin'
       };
 
@@ -388,6 +469,32 @@ export function AdminWholesaleOrderModal({
                 <span className="text-slate-500 font-medium">Wholesaler:</span>
                 <span className="font-bold text-slate-800">{createdOrder.customer.customerName}</span>
               </div>
+              <div className="flex justify-between items-center">
+                <span className="text-slate-500 font-medium">Order Type:</span>
+                <span className={`px-2 py-0.5 rounded-md text-xs font-bold ${
+                  createdOrder.checkoutInfo?.checkoutType === 'PARCEL'
+                    ? 'bg-purple-100 text-purple-700'
+                    : 'bg-pink-100 text-[#C81E78]'
+                }`}>
+                  {createdOrder.checkoutInfo?.checkoutType === 'PARCEL' ? 'Type 2: Parcel / Courier' : 'Type 1: COD Delivery'}
+                </span>
+              </div>
+              {createdOrder.checkoutInfo?.checkoutType === 'PARCEL' && (
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 font-medium">Parcel ID:</span>
+                    <span className="font-mono font-bold text-purple-700">{(createdOrder.checkoutInfo as any).parcelId}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 font-medium">Velouria ID:</span>
+                    <span className="font-mono font-bold text-slate-800">{(createdOrder.checkoutInfo as any).velouriaId}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 font-medium">Customer on Parcel:</span>
+                    <span className="font-bold text-slate-800">{(createdOrder.checkoutInfo as any).deliveryName}</span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-500 font-medium">Items / Units:</span>
                 <span className="font-bold text-slate-800">{createdOrder.items?.length || 0} products ({createdOrder.totalUnits} units)</span>
@@ -429,6 +536,17 @@ export function AdminWholesaleOrderModal({
                 onClick={() => {
                   setCreatedOrder(null);
                   setOrderItems([]);
+                  setCodPriceInput('');
+                  setParcelId('');
+                  setVelouriaId('');
+                  setParcelCustomerName('');
+                  setParcelCodPrice('');
+                  setParcelNote('');
+                  setOrderNote('');
+                  setDeliveryCharge(0);
+                  setDiscount(0);
+                  setPaidAmount(0);
+                  setPaymentReference('');
                 }}
                 className="px-5 py-2.5 text-sm font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-all shadow-sm cursor-pointer"
               >
@@ -759,85 +877,293 @@ export function AdminWholesaleOrderModal({
             {/* SECTION 3: Delivery Information & Financial Breakdown */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2 border-t border-slate-200">
               
-              {/* Left Column: Shipping & Logistics */}
+              {/* Left Column: Checkout Type & Delivery / Parcel Form */}
               <div className="space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  3. Delivery & Courier Details
+                  3. Delivery & Checkout Method
                 </h3>
 
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Recipient / Store Receiver Name <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={deliveryName}
-                      onChange={(e) => setDeliveryName(e.target.value)}
-                      placeholder="Receiver name"
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:bg-white focus:border-indigo-600"
-                    />
-                  </div>
+                {/* 2-Type Selector: COD Delivery vs Parcel / Courier */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCheckoutType('COD_DIRECT');
+                      setErrorMessage(null);
+                    }}
+                    className={`p-3 rounded-xl border-2 text-left transition cursor-pointer relative ${
+                      checkoutType === 'COD_DIRECT'
+                        ? 'bg-pink-50/60 border-[#E91E8C] ring-2 ring-pink-500/15'
+                        : 'bg-white border-slate-200 hover:border-pink-200 text-slate-600'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-1.5">
+                      <div className="flex items-center gap-2">
+                        <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                          checkoutType === 'COD_DIRECT' ? 'bg-[#E91E8C] text-white' : 'bg-slate-100 text-slate-600'
+                        }`}>
+                          <Truck size={15} />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-xs font-black text-slate-900 block leading-tight">Type 1: COD Delivery</span>
+                          <span className="text-[10px] text-slate-500 font-semibold block truncate">Direct Fulfillment</span>
+                        </div>
+                      </div>
+                      {checkoutType === 'COD_DIRECT' && (
+                        <span className="w-4 h-4 rounded-full bg-[#E91E8C] text-white flex items-center justify-center shrink-0">
+                          <Check size={10} />
+                        </span>
+                      )}
+                    </div>
+                  </button>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCheckoutType('PARCEL_COURIER');
+                      setErrorMessage(null);
+                    }}
+                    className={`p-3 rounded-xl border-2 text-left transition cursor-pointer relative ${
+                      checkoutType === 'PARCEL_COURIER'
+                        ? 'bg-purple-50/60 border-purple-600 ring-2 ring-purple-500/15'
+                        : 'bg-white border-slate-200 hover:border-purple-200 text-slate-600'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-1.5">
+                      <div className="flex items-center gap-2">
+                        <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                          checkoutType === 'PARCEL_COURIER' ? 'bg-purple-600 text-white' : 'bg-slate-100 text-slate-600'
+                        }`}>
+                          <PackageCheck size={15} />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-xs font-black text-slate-900 block leading-tight">Type 2: Parcel / Courier</span>
+                          <span className="text-[10px] text-slate-500 font-semibold block truncate">Existing Consignment</span>
+                        </div>
+                      </div>
+                      {checkoutType === 'PARCEL_COURIER' && (
+                        <span className="w-4 h-4 rounded-full bg-purple-600 text-white flex items-center justify-center shrink-0">
+                          <Check size={10} />
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                </div>
+
+                {/* TYPE 1: COD DELIVERY FORM */}
+                {checkoutType === 'COD_DIRECT' ? (
+                  <div className="space-y-3 bg-pink-50/20 border border-pink-100 rounded-2xl p-3.5">
                     <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Contact Phone <span className="text-rose-500">*</span>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Recipient / Customer Full Name <span className="text-rose-500">*</span>
                       </label>
                       <input
                         type="text"
-                        value={deliveryPhone}
-                        onChange={(e) => setDeliveryPhone(e.target.value)}
-                        placeholder="017..."
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono font-medium text-slate-900 focus:bg-white focus:border-indigo-600"
+                        value={deliveryName}
+                        onChange={(e) => setDeliveryName(e.target.value)}
+                        placeholder="Receiver / End Customer Name"
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:border-[#E91E8C] outline-none"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Contact Phone <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={deliveryPhone}
+                          onChange={(e) => setDeliveryPhone(e.target.value)}
+                          placeholder="017XXXXXXXX"
+                          className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono font-medium text-slate-900 focus:border-[#E91E8C] outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Courier Partner
+                        </label>
+                        <select
+                          value={courier}
+                          onChange={(e) => setCourier(e.target.value)}
+                          className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:border-[#E91E8C] outline-none"
+                        >
+                          <option value="Steadfast">Steadfast Courier</option>
+                          <option value="Pathao">Pathao Courier</option>
+                          <option value="RedX">RedX Logistics</option>
+                          <option value="Paperfly">Paperfly</option>
+                          <option value="Hub Delivery">SA Paribahan / Sundarban Hub</option>
+                          <option value="Self Pickup">Store Self Pickup</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Complete Shipping Address
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={deliveryAddress}
+                        onChange={(e) => setDeliveryAddress(e.target.value)}
+                        placeholder="House No, Road / Sector, Area, Thana / District..."
+                        className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:border-[#E91E8C] outline-none resize-none"
+                      />
+                    </div>
+
+                    {/* Optional COD Selling Price */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          COD Price (Customer Selling Price ৳)
+                        </label>
+                        {parsedCodPrice > 0 && (
+                          <span className={`text-[10px] font-bold font-mono ${
+                            estimatedWholesalerMargin >= 0 ? 'text-emerald-700' : 'text-amber-700'
+                          }`}>
+                            Margin: {estimatedWholesalerMargin >= 0 ? '+' : '-'}৳{Math.abs(estimatedWholesalerMargin).toLocaleString()}
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        value={codPriceInput}
+                        onChange={(e) => setCodPriceInput(e.target.value)}
+                        placeholder={`Optional · Default ৳${itemsSubtotal.toLocaleString()}`}
+                        className="w-full px-3 py-2 bg-white border border-pink-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:border-[#E91E8C] outline-none"
                       />
                     </div>
 
                     <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Courier Partner
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Order / Dispatch Notes
                       </label>
-                      <select
-                        value={courier}
-                        onChange={(e) => setCourier(e.target.value)}
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:bg-white focus:border-indigo-600"
-                      >
-                        <option value="Steadfast">Steadfast Courier</option>
-                        <option value="Pathao">Pathao Courier</option>
-                        <option value="RedX">RedX Logistics</option>
-                        <option value="Paperfly">Paperfly</option>
-                        <option value="Hub Delivery">SA Paribahan / Sundarban Hub</option>
-                        <option value="Self Pickup">Store Self Pickup</option>
-                      </select>
+                      <input
+                        type="text"
+                        value={orderNote}
+                        onChange={(e) => setOrderNote(e.target.value)}
+                        placeholder="Special packing instructions or notes..."
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:border-[#E91E8C] outline-none"
+                      />
                     </div>
                   </div>
+                ) : (
+                  /* TYPE 2: PARCEL / COURIER FORM */
+                  <div className="space-y-3 bg-purple-50/30 border border-purple-200 rounded-2xl p-3.5">
+                    <div className="p-2.5 bg-purple-50 rounded-xl border border-purple-100 text-[11px] text-purple-900 flex items-start gap-2">
+                      <Info size={14} className="text-purple-600 shrink-0 mt-0.5" />
+                      <span>
+                        Use for pre-booked courier parcels (Steadfast, Velouria, Pathao, etc.). Warehouse will label the parcel using these tracking IDs.
+                      </span>
+                    </div>
 
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Complete Shipping Address
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={deliveryAddress}
-                      onChange={(e) => setDeliveryAddress(e.target.value)}
-                      placeholder="Delivery address..."
-                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:bg-white focus:border-indigo-600 resize-none"
-                    />
-                  </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Parcel ID / Tracking Code <span className="text-rose-500">*</span>
+                        </label>
+                        <div className="relative">
+                          <Hash size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="text"
+                            value={parcelId}
+                            onChange={(e) => setParcelId(e.target.value)}
+                            placeholder="STF-84920492"
+                            className="w-full pl-7 pr-2.5 py-2 bg-white border border-purple-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:border-purple-600 outline-none"
+                          />
+                        </div>
+                      </div>
 
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Order / Dispatch Notes
-                    </label>
-                    <input
-                      type="text"
-                      value={orderNote}
-                      onChange={(e) => setOrderNote(e.target.value)}
-                      placeholder="Any special packing instructions or tracking ID..."
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:bg-white focus:border-indigo-600"
-                    />
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Velouria ID / Reference <span className="text-rose-500">*</span>
+                        </label>
+                        <div className="relative">
+                          <FileText size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="text"
+                            value={velouriaId}
+                            onChange={(e) => setVelouriaId(e.target.value)}
+                            placeholder="VEL-49204"
+                            className="w-full pl-7 pr-2.5 py-2 bg-white border border-purple-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:border-purple-600 outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Customer Name on Parcel <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={parcelCustomerName}
+                          onChange={(e) => setParcelCustomerName(e.target.value)}
+                          placeholder="e.g. Farhana Yasmin"
+                          className="w-full px-3 py-2 bg-white border border-purple-200 rounded-xl text-xs font-medium text-slate-900 focus:border-purple-600 outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Courier Partner
+                        </label>
+                        <select
+                          value={parcelCourier}
+                          onChange={(e) => setParcelCourier(e.target.value)}
+                          className="w-full px-3 py-2 bg-white border border-purple-200 rounded-xl text-xs font-bold text-slate-900 focus:border-purple-600 outline-none"
+                        >
+                          <option value="Steadfast">Steadfast Courier</option>
+                          <option value="Velouria">Velouria</option>
+                          <option value="Pathao">Pathao Courier</option>
+                          <option value="RedX">RedX Logistics</option>
+                          <option value="Paperfly">Paperfly</option>
+                          <option value="Hub Delivery">SA Paribahan / Sundarban Hub</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* COD Price for Parcel */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          COD Price (Parcel Collection ৳)
+                        </label>
+                        {parsedCodPrice > 0 && (
+                          <span className={`text-[10px] font-bold font-mono ${
+                            estimatedWholesalerMargin >= 0 ? 'text-emerald-700' : 'text-amber-700'
+                          }`}>
+                            Margin: {estimatedWholesalerMargin >= 0 ? '+' : '-'}৳{Math.abs(estimatedWholesalerMargin).toLocaleString()}
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        value={parcelCodPrice}
+                        onChange={(e) => setParcelCodPrice(e.target.value)}
+                        placeholder={`Optional · Default ৳${itemsSubtotal.toLocaleString()}`}
+                        className="w-full px-3 py-2 bg-white border border-purple-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:border-purple-600 outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Parcel / Packing Note
+                      </label>
+                      <input
+                        type="text"
+                        value={parcelNote}
+                        onChange={(e) => setParcelNote(e.target.value)}
+                        placeholder="Optional packing or courier dispatch notes..."
+                        className="w-full px-3 py-2 bg-white border border-purple-200 rounded-xl text-xs font-medium text-slate-900 focus:border-purple-600 outline-none"
+                      />
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
 
               {/* Right Column: Pricing & Payment Breakdown */}

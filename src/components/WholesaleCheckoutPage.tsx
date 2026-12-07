@@ -85,7 +85,9 @@ export const WholesaleCheckoutPage: React.FC = () => {
   const wholesalerMargin = parsedCodPrice > 0 ? parsedCodPrice - wholesaleSubtotal : 0;
   const isCodBelowCost = parsedCodPrice > 0 && parsedCodPrice < wholesaleSubtotal;
 
-  const isWholesaleAuthorized = profile?.wholesaleAccess === true;
+  const isWholesaleAuthorized =
+    profile?.wholesaleAccess === true ||
+    ['admin', 'super_admin', 'inventory_manager', 'hr'].includes(profile?.role || '');
 
   // Clear specific validation error on change
   const handleCodChange = (field: keyof typeof codForm, value: string) => {
@@ -1037,6 +1039,21 @@ export const WholesaleCheckoutPage: React.FC = () => {
                     * Calculation is for wholesaler visibility only. Official authoritative financial deductions are processed server-side upon batch packing.
                   </p>
                 </div>
+
+                {/* Inline Error Feedback Right Above Submit Button */}
+                {Object.keys(validationErrors).length > 0 && (
+                  <div className="p-3 bg-red-50 border border-red-200 rounded-2xl flex items-start gap-2 text-xs text-red-700">
+                    <AlertCircle size={15} className="text-red-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-black text-red-800">Unable to place order:</p>
+                      <ul className="list-disc list-inside space-y-0.5 text-[11px]">
+                        {Object.values(validationErrors).map((msg, i) => (
+                          <li key={i}>{msg}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
 
                 {/* Submit Order Button */}
                 <button

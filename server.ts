@@ -7545,8 +7545,11 @@ app.post("/api/wholesale/payments", verifyFinanceAuth, async (req, res) => {
 });
 
 
+const wholesaleOrderIdempotencyCache = new Map<string, { order: any; expiresAt: number }>();
+
 app.post("/api/wholesale/orders/create", verifyStaffOrWholesaleAuth, async (req, res) => {
-  if (!db) {
+  const idToken = getIdTokenFromRequest(req);
+  if (!db && !idToken) {
     return res.status(500).json({
       success: false,
       error: "Firestore database is not initialized on the server."
@@ -7626,35 +7629,73 @@ app.post("/api/wholesale/orders/create", verifyStaffOrWholesaleAuth, async (req,
     }
   }
 
-  const overallCodPrice = checkoutInfo.codPrice !== undefined && checkoutInfo.codPrice !== null
-    ? Math.max(0, Number(checkoutInfo.codPrice))
+  const overallCodPrice = checkoutInfo.codPrice !== undefined && checkoutInfo.codPrice !== null && checkoutInfo.codPrice !== ''
+    ? Math.max(0, Number(checkoutInfo.codPrice) || 0)
     : 0;
 
   try {
-    const nowIso = new Date().toISOString();
-    const effectiveIdempotencyKey = idempotencyKey ? String(idempotencyKey).trim() : `ws-idem-${cleanUserId}-${Date.now()}`;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const effectiveIdempotencyKey = idempotencyKey
+      ? String(idempotencyKey).trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120)
+      : `ws-idem-${cleanUserId}-${nowMs}`;
 
-    // 3. Pre-fetch User & Wholesale Customer Profiles safely
-    const wsCustomerRef = doc(db, 'wholesale_customers', cleanUserId);
-    let wsCustomerData: any = null;
-    let userData: any = null;
-    try {
-      const wsCustomerSnap = await getDoc(wsCustomerRef);
-      if (wsCustomerSnap.exists()) {
-        wsCustomerData = wsCustomerSnap.data();
+    // Clean expired in-memory idempotency entries
+    if (wholesaleOrderIdempotencyCache.size > 200) {
+      for (const [k, entry] of wholesaleOrderIdempotencyCache.entries()) {
+        if (nowMs > entry.expiresAt) wholesaleOrderIdempotencyCache.delete(k);
       }
-    } catch (wsErr) {
-      console.warn("[WholesaleOrder] Note: could not pre-fetch wholesale_customers document:", wsErr);
     }
 
-    try {
-      const userRef = doc(db, 'users', cleanUserId);
-      const userSnap = await getDoc(userRef);
-      if (userSnap.exists()) {
-        userData = userSnap.data();
+    const cachedOrderEntry = wholesaleOrderIdempotencyCache.get(effectiveIdempotencyKey);
+    if (cachedOrderEntry && nowMs <= cachedOrderEntry.expiresAt && cachedOrderEntry.order) {
+      return res.status(200).json({
+        success: true,
+        order: cachedOrderEntry.order,
+        orderId: cachedOrderEntry.order.id,
+        orderNumber: cachedOrderEntry.order.orderNumber,
+        idempotentReplay: true,
+        message: `Wholesale Order #${cachedOrderEntry.order.orderNumber} already created!`
+      });
+    }
+
+    // 3. Pre-fetch User & Wholesale Customer Profiles using caller's authenticated Firebase ID token
+    let wsCustomerData: any = null;
+    let resolvedWholesaleCustomerId = cleanUserId;
+    let userData: any = null;
+
+    if (idToken) {
+      wsCustomerData = await getFirestoreDocWithToken('wholesale_customers', cleanUserId, idToken).catch(() => null);
+      if (!wsCustomerData) {
+        const matchedCusts = await queryFirestoreCollectionWithToken(
+          'wholesale_customers',
+          [{ field: 'userId', value: cleanUserId }],
+          idToken
+        ).catch(() => []);
+        if (matchedCusts.length > 0) {
+          wsCustomerData = matchedCusts[0];
+          resolvedWholesaleCustomerId = matchedCusts[0].id || cleanUserId;
+        }
       }
-    } catch (uErr) {
-      console.warn("[WholesaleOrder] Note: could not pre-fetch users document:", uErr);
+      userData = await getFirestoreDocWithToken('users', cleanUserId, idToken).catch(() => null);
+    }
+
+    if (!wsCustomerData && db) {
+      try {
+        const wsCustomerSnap = await getDoc(doc(db, 'wholesale_customers', cleanUserId));
+        if (wsCustomerSnap.exists()) wsCustomerData = wsCustomerSnap.data();
+      } catch {
+        // ignore unauthenticated fallback error
+      }
+    }
+
+    if (!userData && db) {
+      try {
+        const userSnap = await getDoc(doc(db, 'users', cleanUserId));
+        if (userSnap.exists()) userData = userSnap.data();
+      } catch {
+        // ignore unauthenticated fallback error
+      }
     }
 
     // Strict wholesale access check (NEVER trust truthy userId alone)
@@ -7671,10 +7712,10 @@ app.post("/api/wholesale/orders/create", verifyStaffOrWholesaleAuth, async (req,
       });
     }
 
-    // Ensure wholesale customer profile exists when user/staff authorized
-    if (!wsCustomerData) {
+    // Ensure wholesale customer profile exists when staff creates an order for a user
+    if (!wsCustomerData && actor?.isStaff && idToken) {
       try {
-        await setDoc(wsCustomerRef, {
+        const newProfile = {
           id: cleanUserId,
           userId: cleanUserId,
           name: userData?.name || customerOverride?.customerName || 'Wholesale Partner',
@@ -7686,18 +7727,23 @@ app.post("/api/wholesale/orders/create", verifyStaffOrWholesaleAuth, async (req,
           status: 'active',
           creditLimit: 50000,
           currentDue: 0,
+          totalOrders: 0,
+          totalWholesalePurchase: 0,
           totalPaid: 0,
+          totalDue: 0,
           totalPurchasedBDT: 0,
           createdAt: nowIso,
           updatedAt: nowIso
-        }, { merge: true });
+        };
+        await setFirestoreDocWithToken('wholesale_customers', cleanUserId, newProfile, idToken, true);
+        wsCustomerData = newProfile;
       } catch (e) {
         console.warn("[WholesaleOrder] Failed to auto-create wholesale customer record:", e);
       }
     }
 
     const customerDetails = {
-      wholesaleCustomerId: cleanUserId,
+      wholesaleCustomerId: resolvedWholesaleCustomerId,
       userId: cleanUserId,
       customerName: wsCustomerData?.name || userData?.name || customerOverride?.customerName || 'Wholesale Partner',
       businessName: wsCustomerData?.businessName || userData?.businessName || customerOverride?.businessName || '',
@@ -7719,260 +7765,275 @@ app.post("/api/wholesale/orders/create", verifyStaffOrWholesaleAuth, async (req,
       aggregatedQuantities[pId] = (aggregatedQuantities[pId] || 0) + qty;
     }
 
-    // 4. Authoritative Transaction for Stock Validation & Strict Pricing Recalculation
-    const committedOrder = await runTransaction(db, async (transaction: any) => {
-      // Idempotency check
-      console.log("[TX] Checking idempotency:", effectiveIdempotencyKey);
-      const idempRef = doc(db, 'payment_idempotency', effectiveIdempotencyKey);
-      const existingIdempDoc = await transaction.get(idempRef);
-      if (existingIdempDoc.exists()) {
-        const idempData = existingIdempDoc.data();
-        if (idempData?.orderId) {
-          const priorOrderRef = doc(db, 'wholesale_orders', idempData.orderId);
-          const priorOrderDoc = await transaction.get(priorOrderRef);
-          if (priorOrderDoc.exists()) {
-            return priorOrderDoc.data();
-          }
-        }
+    // 4. Authoritative Product Lookup, Stock Validation & Strict Pricing Recalculation
+    const productDocMap = new Map<string, any>();
+    for (const pId of Object.keys(aggregatedQuantities)) {
+      let prodData = await getFirestoreDocWithToken('products', pId, idToken).catch(() => null);
+      if (!prodData && db) {
+        const pSnap = await getDoc(doc(db, 'products', pId));
+        if (pSnap.exists()) prodData = { id: pSnap.id, ...pSnap.data() };
       }
-
-      // Fetch all product records inside the transaction
-      console.log("[TX] Reading products:", Object.keys(aggregatedQuantities));
-      const productDocMap = new Map<string, any>();
-      for (const pId of Object.keys(aggregatedQuantities)) {
-        const pRef = doc(db, 'products', pId);
-        const pSnap = await transaction.get(pRef);
-        if (!pSnap.exists()) {
-          throw new Error(`Product with ID "${pId}" does not exist in store catalog.`);
-        }
-        productDocMap.set(pId, { id: pSnap.id, ...pSnap.data() });
-      }
-
-      // Validate stock for all products
-      for (const [pId, totalQty] of Object.entries(aggregatedQuantities)) {
-        const prod = productDocMap.get(pId);
-        const currentStock = Number(prod.stock ?? 0);
-        if (currentStock < totalQty) {
-          throw new Error(`Insufficient stock for "${prod.name}". Available: ${currentStock}, Total Requested: ${totalQty}.`);
-        }
-      }
-
-      // Recalculate each product item authoritatively
-      const recalculatedItems: any[] = [];
-      let totalWholesaleCost = 0;
-      let totalCalculatedCodValue = 0;
-
-      for (const item of items) {
-        const pId = String(item.productId).trim();
-        const prod = productDocMap.get(pId);
-        const itemQty = Number(item.quantity);
-        const totalProductQty = aggregatedQuantities[pId];
-
-        // Determine wholesale tier (1-49 vs 50+)
-        const wholesaleTier = totalProductQty >= 50 ? 'tier50_plus' : 'tier1_49';
-
-        // Authoritative wholesale unit price calculation from database
-        let authoritativeUnitPrice = 0;
-        if (totalProductQty >= 50 && prod.wholesalePrice50Plus !== undefined && !isNaN(Number(prod.wholesalePrice50Plus)) && Number(prod.wholesalePrice50Plus) > 0) {
-          authoritativeUnitPrice = Number(prod.wholesalePrice50Plus);
-        } else if (prod.wholesalePrice !== undefined && !isNaN(Number(prod.wholesalePrice)) && Number(prod.wholesalePrice) > 0) {
-          authoritativeUnitPrice = Number(prod.wholesalePrice);
-        } else if (prod.discountRetailPrice !== undefined && !isNaN(Number(prod.discountRetailPrice)) && Number(prod.discountRetailPrice) > 0) {
-          authoritativeUnitPrice = Number(prod.discountRetailPrice);
-        } else {
-          authoritativeUnitPrice = Number(prod.retailPrice ?? prod.price ?? 0);
-        }
-
-        // Wholesaler's selling COD unit price
-        let itemCodUnitPrice = 0;
-        if (item.customCodPrice !== undefined && item.customCodPrice !== null && !isNaN(Number(item.customCodPrice))) {
-          itemCodUnitPrice = Math.max(0, Number(item.customCodPrice));
-        } else if (item.CODUnitPrice !== undefined && item.CODUnitPrice !== null && !isNaN(Number(item.CODUnitPrice))) {
-          itemCodUnitPrice = Math.max(0, Number(item.CODUnitPrice));
-        } else if (item.codPrice !== undefined && item.codPrice !== null && !isNaN(Number(item.codPrice))) {
-          itemCodUnitPrice = Math.max(0, Number(item.codPrice));
-        } else {
-          itemCodUnitPrice = Number(prod.retailPrice ?? prod.price ?? authoritativeUnitPrice);
-        }
-
-        const wholesaleCost = Math.round(authoritativeUnitPrice * itemQty * 100) / 100;
-        const codValue = Math.round(itemCodUnitPrice * itemQty * 100) / 100;
-        const profit = Math.round((codValue - wholesaleCost) * 100) / 100;
-
-        totalWholesaleCost += wholesaleCost;
-        totalCalculatedCodValue += codValue;
-
-        recalculatedItems.push({
-          productId: prod.id,
-          productName: prod.name || '',
-          sku: prod.barcode || prod.sku || '',
-          barcode: prod.barcode || '',
-          image: prod.image || '',
-          quantity: itemQty,
-          wholesaleTier,
-          wholesaleUnitPrice: authoritativeUnitPrice,
-          CODUnitPrice: itemCodUnitPrice,
-          wholesaleCost,
-          CODValue: codValue,
-          profit
+      if (!prodData) {
+        return res.status(400).json({
+          success: false,
+          error: `Product with ID "${pId}" does not exist in store catalog.`
         });
       }
+      productDocMap.set(pId, { id: pId, ...prodData });
+    }
 
-      totalWholesaleCost = Math.round(totalWholesaleCost * 100) / 100;
-      // If overall codPrice was explicitly provided on checkoutInfo and is non-zero, use it as totalCODValue
-      const finalCODValue = overallCodPrice > 0 ? overallCodPrice : Math.round(totalCalculatedCodValue * 100) / 100;
-      const totalProfit = Math.round((finalCODValue - totalWholesaleCost) * 100) / 100;
-      const validDeliveryCharge = Math.max(0, Number(deliveryCharge) || 0);
-      const finalAmount = Math.round((totalWholesaleCost + validDeliveryCharge) * 100) / 100;
-      const paidAmount = 0;
-      const dueAmount = finalAmount;
+    // Validate stock for all products
+    for (const [pId, totalQty] of Object.entries(aggregatedQuantities)) {
+      const prod = productDocMap.get(pId);
+      const currentStock = Number(prod.stock ?? 0);
+      if (currentStock < totalQty) {
+        return res.status(400).json({
+          success: false,
+          error: `Insufficient stock for "${prod.name}". Available: ${currentStock}, Total Requested: ${totalQty}.`
+        });
+      }
+    }
 
-      const orderNumber = generateWholesaleOrderNumber();
-      const orderId = `ws-ord-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    // Recalculate each product item authoritatively
+    const recalculatedItems: any[] = [];
+    let totalWholesaleCost = 0;
+    let totalCalculatedCodValue = 0;
 
-      const sanitizedCheckoutInfo = isCOD
-        ? {
-            checkoutType: 'COD',
-            deliveryName: String(checkoutInfo.deliveryName || '').trim(),
-            deliveryPhone: String(checkoutInfo.deliveryPhone || '').trim(),
-            deliveryAddress: String(checkoutInfo.deliveryAddress || '').trim(),
-            codPrice: finalCODValue,
-            orderNote: checkoutInfo.orderNote ? String(checkoutInfo.orderNote).trim() : ''
-          }
-        : {
-            checkoutType: 'PARCEL',
-            parcelId: String(checkoutInfo.parcelId || '').trim(),
-            velouriaId: String(checkoutInfo.velouriaId || '').trim(),
-            deliveryName: String(checkoutInfo.deliveryName || '').trim(),
-            codPrice: finalCODValue,
-            orderNote: checkoutInfo.orderNote ? String(checkoutInfo.orderNote).trim() : ''
-          };
+    for (const item of items) {
+      const pId = String(item.productId).trim();
+      const prod = productDocMap.get(pId);
+      const itemQty = Number(item.quantity);
+      const totalProductQty = aggregatedQuantities[pId];
 
-      const wholesaleOrderDoc = {
-        id: orderId,
-        orderNumber,
-        customer: customerDetails,
-        items: recalculatedItems,
-        totalUnits: recalculatedItems.reduce((acc, it) => acc + it.quantity, 0),
-        totalWholesaleCost,
-        totalCODValue: finalCODValue,
-        totalProfit,
-        deliveryCharge: validDeliveryCharge,
-        finalAmount,
-        paidAmount,
-        dueAmount,
-        checkoutInfo: sanitizedCheckoutInfo,
-        status: 'pending',
-        paymentStatus: 'unpaid',
-        stock_deducted: true,
-        stockDeducted: true,
-        stock_restored: false,
-        stockRestored: false,
-        idempotencyKey: effectiveIdempotencyKey,
-        orderSource: String(orderSource || 'wholesale_portal'),
-        notes: notes ? String(notes).trim() : '',
-        createdAt: nowIso,
-        updatedAt: nowIso
-      };
+      // Determine wholesale tier (1-49 vs 50+)
+      const wholesaleTier = totalProductQty >= 50 ? 'tier50_plus' : 'tier1_49';
 
-      // 1. Save wholesale order document
-      // Update wholesale customer ledger
-      const customerLedgerRef = doc(db, "wholesale_customers", cleanUserId);
-      const customerSnap = await transaction.get(customerLedgerRef);
-      if (customerSnap.exists()) {
-        const custData = customerSnap.data();
-        const currentOrders = Number(custData.totalOrders || 0);
-        const currentPurchase = Number(custData.totalWholesalePurchase || 0);
-        const currentPaid = Number(custData.totalPaid || 0);
+      // Authoritative wholesale unit price calculation from database
+      let authoritativeUnitPrice = 0;
+      if (totalProductQty >= 50 && prod.wholesalePrice50Plus !== undefined && !isNaN(Number(prod.wholesalePrice50Plus)) && Number(prod.wholesalePrice50Plus) > 0) {
+        authoritativeUnitPrice = Number(prod.wholesalePrice50Plus);
+      } else if (prod.wholesalePrice !== undefined && !isNaN(Number(prod.wholesalePrice)) && Number(prod.wholesalePrice) > 0) {
+        authoritativeUnitPrice = Number(prod.wholesalePrice);
+      } else if (prod.discountRetailPrice !== undefined && !isNaN(Number(prod.discountRetailPrice)) && Number(prod.discountRetailPrice) > 0) {
+        authoritativeUnitPrice = Number(prod.discountRetailPrice);
+      } else {
+        authoritativeUnitPrice = Number(prod.retailPrice ?? prod.price ?? 0);
+      }
+
+      // Wholesaler's selling COD unit price
+      let itemCodUnitPrice = 0;
+      if (item.customCodPrice !== undefined && item.customCodPrice !== null && !isNaN(Number(item.customCodPrice))) {
+        itemCodUnitPrice = Math.max(0, Number(item.customCodPrice));
+      } else if (item.CODUnitPrice !== undefined && item.CODUnitPrice !== null && !isNaN(Number(item.CODUnitPrice))) {
+        itemCodUnitPrice = Math.max(0, Number(item.CODUnitPrice));
+      } else if (item.codPrice !== undefined && item.codPrice !== null && !isNaN(Number(item.codPrice))) {
+        itemCodUnitPrice = Math.max(0, Number(item.codPrice));
+      } else {
+        itemCodUnitPrice = Number(prod.retailPrice ?? prod.price ?? authoritativeUnitPrice);
+      }
+
+      const wholesaleCost = Math.round(authoritativeUnitPrice * itemQty * 100) / 100;
+      const codValue = Math.round(itemCodUnitPrice * itemQty * 100) / 100;
+      const profit = Math.round((codValue - wholesaleCost) * 100) / 100;
+
+      totalWholesaleCost += wholesaleCost;
+      totalCalculatedCodValue += codValue;
+
+      recalculatedItems.push({
+        productId: prod.id,
+        productName: prod.name || '',
+        sku: prod.barcode || prod.sku || '',
+        barcode: prod.barcode || '',
+        image: prod.image || '',
+        quantity: itemQty,
+        wholesaleTier,
+        wholesaleUnitPrice: authoritativeUnitPrice,
+        CODUnitPrice: itemCodUnitPrice,
+        wholesaleCost,
+        CODValue: codValue,
+        profit
+      });
+    }
+
+    totalWholesaleCost = Math.round(totalWholesaleCost * 100) / 100;
+    const finalCODValue = overallCodPrice > 0 ? overallCodPrice : Math.round(totalCalculatedCodValue * 100) / 100;
+    const totalProfit = Math.round((finalCODValue - totalWholesaleCost) * 100) / 100;
+    const validDeliveryCharge = Math.max(0, Number(deliveryCharge) || 0);
+    const finalAmount = Math.round((totalWholesaleCost + validDeliveryCharge) * 100) / 100;
+    const paidAmount = 0;
+    const dueAmount = finalAmount;
+
+    const orderNumber = generateWholesaleOrderNumber();
+    const orderId = `ws-ord-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+
+    const sanitizedCheckoutInfo = isCOD
+      ? {
+          checkoutType: 'COD' as const,
+          deliveryName: String(checkoutInfo.deliveryName || '').trim(),
+          deliveryPhone: String(checkoutInfo.deliveryPhone || '').trim(),
+          deliveryAddress: String(checkoutInfo.deliveryAddress || '').trim(),
+          codPrice: finalCODValue,
+          orderNote: checkoutInfo.orderNote ? String(checkoutInfo.orderNote).trim() : ''
+        }
+      : {
+          checkoutType: 'PARCEL' as const,
+          parcelId: String(checkoutInfo.parcelId || '').trim(),
+          velouriaId: String(checkoutInfo.velouriaId || '').trim(),
+          deliveryName: String(checkoutInfo.deliveryName || '').trim(),
+          codPrice: finalCODValue,
+          orderNote: checkoutInfo.orderNote ? String(checkoutInfo.orderNote).trim() : ''
+        };
+
+    const deductImmediately = Boolean(actor?.isStaff && idToken);
+
+    const wholesaleOrderDoc = stripUndefinedFields({
+      id: orderId,
+      orderNumber,
+      userId: cleanUserId,
+      customerId: resolvedWholesaleCustomerId,
+      wholesaleCustomerId: resolvedWholesaleCustomerId,
+      customer: customerDetails,
+      items: recalculatedItems,
+      totalUnits: recalculatedItems.reduce((acc, it) => acc + it.quantity, 0),
+      totalWholesaleCost,
+      totalCODValue: finalCODValue,
+      totalProfit,
+      deliveryCharge: validDeliveryCharge,
+      finalAmount,
+      paidAmount,
+      dueAmount,
+      checkoutInfo: sanitizedCheckoutInfo,
+      status: 'pending',
+      paymentStatus: 'unpaid',
+      stock_deducted: deductImmediately,
+      stockDeducted: deductImmediately,
+      stock_restored: false,
+      stockRestored: false,
+      ledgerSynced: deductImmediately,
+      idempotencyKey: effectiveIdempotencyKey,
+      orderSource: String(orderSource || 'wholesale_portal'),
+      notes: notes ? String(notes).trim() : '',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    // 5. Persist wholesale order document using the caller's verified Firebase ID token
+    await setFirestoreDocWithToken('wholesale_orders', orderId, wholesaleOrderDoc, idToken, false);
+
+    // 6. Staff-privileged post-commit updates (stock deduction, ledger sync, logs, idempotency)
+    // For wholesaler self-submitted orders, stock & ledger sync automatically when staff confirms/processes the order.
+    if (deductImmediately) {
+      if (wsCustomerData) {
+        const currentOrders = Number(wsCustomerData.totalOrders || 0);
+        const currentPurchase = Number(wsCustomerData.totalWholesalePurchase || 0);
+        const currentPaid = Number(wsCustomerData.totalPaid || 0);
         const newPurchase = currentPurchase + finalAmount;
-        const newDue = newPurchase - currentPaid;
-        transaction.update(customerLedgerRef, {
-          totalOrders: currentOrders + 1,
-          totalWholesalePurchase: newPurchase,
-          totalDue: newDue
-        });
+        const newDue = Math.max(0, newPurchase - currentPaid);
+        await setFirestoreDocWithToken(
+          'wholesale_customers',
+          resolvedWholesaleCustomerId,
+          {
+            totalOrders: currentOrders + 1,
+            totalWholesalePurchase: newPurchase,
+            totalDue: newDue,
+            currentDue: newDue,
+            updatedAt: nowIso
+          },
+          idToken,
+          true
+        ).catch((err) => console.warn('[WholesaleOrder] Staff ledger sync warning:', err));
       }
 
-      const wholesaleOrderRef = doc(db, 'wholesale_orders', orderId);
-      transaction.set(wholesaleOrderRef, wholesaleOrderDoc);
-
-      // 2. Atomically deduct stock and create inventory/stock movement records for all products
       for (const [pId, totalQty] of Object.entries(aggregatedQuantities)) {
         const prod = productDocMap.get(pId);
         const prevStock = Number(prod.stock ?? 0);
-        const newStock = prevStock - totalQty;
+        const newStock = Math.max(0, prevStock - totalQty);
 
-        // Decrement product stock in products collection
-        const pRef = doc(db, 'products', pId);
-        transaction.update(pRef, {
-          stock: newStock,
-          updated_at: nowIso
-        });
+        await setFirestoreDocWithToken('products', pId, { stock: newStock, updated_at: nowIso }, idToken, true)
+          .catch((err) => console.warn('[WholesaleOrder] Product stock deduction warning:', err));
 
-        // Add inventory log document
-        const logDocRef = doc(collection(db, 'inventory_logs'));
-        transaction.set(logDocRef, {
-          id: logDocRef.id,
-          productId: pId,
-          productName: prod.name || '',
-          type: 'sale',
-          quantity: newStock,
-          change: -totalQty,
-          previousStock: prevStock,
-          newStock: newStock,
-          prevStock: prevStock,
-          reason: `Wholesale Order #${orderNumber} (${customerDetails.customerName || 'Wholesale Partner'})`,
-          source: 'WHOLESALE',
-          orderId: orderId,
-          orderNumber: orderNumber,
-          orderType: 'wholesale',
-          customer: customerDetails.customerName || 'Wholesale Partner',
-          userId: cleanUserId,
-          performedBy: customerDetails.customerName || 'Wholesale Partner',
-          createdAt: nowIso,
-          timestamp: nowIso
-        });
+        const logId = `inv-ws-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+        await setFirestoreDocWithToken(
+          'inventory_logs',
+          logId,
+          {
+            id: logId,
+            productId: pId,
+            productName: prod.name || '',
+            type: 'sale',
+            quantity: newStock,
+            change: -totalQty,
+            previousStock: prevStock,
+            newStock,
+            prevStock,
+            reason: `Wholesale Order #${orderNumber} (${customerDetails.customerName || 'Wholesale Partner'})`,
+            source: 'WHOLESALE',
+            orderId,
+            orderNumber,
+            orderType: 'wholesale',
+            customer: customerDetails.customerName || 'Wholesale Partner',
+            userId: cleanUserId,
+            performedBy: customerDetails.customerName || 'Wholesale Partner',
+            createdAt: nowIso,
+            timestamp: nowIso
+          },
+          idToken,
+          false
+        ).catch(() => {});
 
-        // Add stock movement document
-        const movementDocRef = doc(collection(db, 'stock_movements'));
-        transaction.set(movementDocRef, {
-          id: movementDocRef.id,
-          productId: pId,
-          productName: prod.name || '',
-          orderId: orderId,
-          wholesaleOrderId: orderId,
-          orderType: 'wholesale',
-          quantity: -totalQty,
-          type: 'sale',
-          source: 'WHOLESALE',
-          performedBy: customerDetails.customerName || 'Wholesale Partner',
-          previousStock: prevStock,
-          newStock: newStock,
-          reason: `Wholesale Order Creation #${orderNumber}`,
-          customer: customerDetails.customerName || 'Wholesale Partner',
-          userId: cleanUserId,
-          createdAt: nowIso,
-          timestamp: nowIso
-        });
+        const movId = `mov-ws-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+        await setFirestoreDocWithToken(
+          'stock_movements',
+          movId,
+          {
+            id: movId,
+            productId: pId,
+            productName: prod.name || '',
+            orderId,
+            wholesaleOrderId: orderId,
+            orderType: 'wholesale',
+            quantity: -totalQty,
+            type: 'sale',
+            source: 'WHOLESALE',
+            performedBy: customerDetails.customerName || 'Wholesale Partner',
+            previousStock: prevStock,
+            newStock,
+            reason: `Wholesale Order Creation #${orderNumber}`,
+            customer: customerDetails.customerName || 'Wholesale Partner',
+            userId: cleanUserId,
+            createdAt: nowIso,
+            timestamp: nowIso
+          },
+          idToken,
+          false
+        ).catch(() => {});
       }
 
-      // 3. Record idempotency lock
-      transaction.set(idempRef, {
-        idempotencyKey: effectiveIdempotencyKey,
-        orderId,
-        amount: finalAmount,
-        createdAt: nowIso
-      });
+      await setFirestoreDocWithToken(
+        'payment_idempotency',
+        effectiveIdempotencyKey,
+        {
+          idempotencyKey: effectiveIdempotencyKey,
+          orderId,
+          amount: finalAmount,
+          createdAt: nowIso
+        },
+        idToken,
+        false
+      ).catch(() => {});
+    }
 
-      return wholesaleOrderDoc;
+    wholesaleOrderIdempotencyCache.set(effectiveIdempotencyKey, {
+      order: wholesaleOrderDoc,
+      expiresAt: nowMs + 15 * 60 * 1000
     });
 
     return res.status(201).json({
       success: true,
-      order: committedOrder,
-      orderId: committedOrder.id,
-      orderNumber: committedOrder.orderNumber,
-      message: `Wholesale Order #${committedOrder.orderNumber} created successfully!`
+      order: wholesaleOrderDoc,
+      orderId: wholesaleOrderDoc.id,
+      orderNumber: wholesaleOrderDoc.orderNumber,
+      message: `Wholesale Order #${wholesaleOrderDoc.orderNumber} created successfully!`
     });
   } catch (err: any) {
     if (err.message && (err.message.includes('Insufficient stock') || err.message.includes('not found') || err.message.includes('already cancelled'))) {
@@ -7994,16 +8055,40 @@ app.post("/api/wholesale/orders/create", verifyStaffOrWholesaleAuth, async (req,
 app.get("/api/wholesale/orders", verifyStaffOrWholesaleAuth, async (req, res) => {
   const currentUser = (req as any).user;
   const { userId, status } = req.query;
-  const authHeader = req.headers.authorization;
-  const idToken = authHeader?.startsWith('Bearer ') ? authHeader.split('Bearer ')[1]?.trim() : '';
+  const idToken = getIdTokenFromRequest(req) || '';
 
   try {
     let orders: any[] = [];
+    let targetUserId = userId ? String(userId).trim() : null;
+    if (!currentUser.isStaff) {
+      targetUserId = currentUser.uid;
+    }
 
     if (idToken) {
       try {
-        const allOrders = await getFirestoreCollectionWithToken('wholesale_orders', idToken);
-        orders = allOrders;
+        if (currentUser.isStaff) {
+          orders = await getFirestoreCollectionWithToken('wholesale_orders', idToken);
+        } else if (targetUserId) {
+          // Non-staff wholesalers MUST query with owner filter to satisfy Firestore security rules
+          const [byTopUserId, byNestedUserId] = await Promise.all([
+            queryFirestoreCollectionWithToken(
+              'wholesale_orders',
+              [{ field: 'userId', value: targetUserId }],
+              idToken
+            ).catch(() => []),
+            queryFirestoreCollectionWithToken(
+              'wholesale_orders',
+              [{ field: 'customer.userId', value: targetUserId }],
+              idToken
+            ).catch(() => [])
+          ]);
+
+          const merged = new Map<string, any>();
+          for (const docItem of [...byTopUserId, ...byNestedUserId]) {
+            if (docItem?.id) merged.set(docItem.id, docItem);
+          }
+          orders = Array.from(merged.values());
+        }
       } catch (restErr: any) {
         console.warn("[Wholesale Order Engine] REST query fallback notice:", restErr.message);
       }
@@ -8012,11 +8097,6 @@ app.get("/api/wholesale/orders", verifyStaffOrWholesaleAuth, async (req, res) =>
     if (orders.length === 0 && db) {
       try {
         const ordersCol = collection(db, 'wholesale_orders');
-        let targetUserId = userId ? String(userId).trim() : null;
-        if (!currentUser.isStaff) {
-          targetUserId = currentUser.uid;
-        }
-
         let q = query(ordersCol);
         if (targetUserId) {
           q = query(ordersCol, where('customer.userId', '==', targetUserId));
@@ -8026,14 +8106,9 @@ app.get("/api/wholesale/orders", verifyStaffOrWholesaleAuth, async (req, res) =>
         snap.forEach((docSnap) => {
           orders.push({ id: docSnap.id, ...docSnap.data() });
         });
-      } catch (fsErr: any) {
+      } catch {
         // Benign notice if server-side client has permission constraints
       }
-    }
-
-    let targetUserId = userId ? String(userId).trim() : null;
-    if (!currentUser.isStaff) {
-      targetUserId = currentUser.uid;
     }
 
     if (targetUserId) {
@@ -8075,7 +8150,8 @@ app.get("/api/wholesale/orders", verifyStaffOrWholesaleAuth, async (req, res) =>
  * Super Admin manual wholesale order creation with custom wholesale unit price, advance payment, and ledger balance sync.
  */
 app.post("/api/wholesale/orders/admin-create", verifyFinanceAuth, async (req, res) => {
-  if (!db) {
+  const idToken = getIdTokenFromRequest(req);
+  if (!db && !idToken) {
     return res.status(500).json({
       success: false,
       error: "Firestore database is not initialized on the server."
@@ -8129,13 +8205,23 @@ app.post("/api/wholesale/orders/admin-create", verifyFinanceAuth, async (req, re
       ? orderDate.trim()
       : nowIso.split('T')[0];
 
-    const wsCustomerRef = doc(db, 'wholesale_customers', cleanCustomerId);
-    const wsCustSnap = await getDoc(wsCustomerRef);
-    const wsCustData = wsCustSnap.exists() ? wsCustSnap.data() : null;
+    let wsCustData: any = null;
+    if (idToken) {
+      wsCustData = await getFirestoreDocWithToken('wholesale_customers', cleanCustomerId, idToken).catch(() => null);
+    }
+    if (!wsCustData && db) {
+      try {
+        const wsCustSnap = await getDoc(doc(db, 'wholesale_customers', cleanCustomerId));
+        if (wsCustSnap.exists()) wsCustData = wsCustSnap.data();
+      } catch {
+        // ignore unauthenticated fallback error
+      }
+    }
 
+    const ownerUserId = wsCustData?.userId || cleanCustomerId;
     const customerDetails = {
       wholesaleCustomerId: cleanCustomerId,
-      userId: cleanCustomerId,
+      userId: ownerUserId,
       customerName: customerName || wsCustData?.name || 'Wholesale Partner',
       businessName: businessName || wsCustData?.businessName || wsCustData?.storeName || '',
       pageName: wsCustData?.pageName || '',
@@ -8156,229 +8242,276 @@ app.post("/api/wholesale/orders/admin-create", verifyFinanceAuth, async (req, re
       aggregatedQuantities[pId] = (aggregatedQuantities[pId] || 0) + qty;
     }
 
-    // Execute atomic transaction for order creation, inventory decrement, ledger update, and payment record
-    const committedOrder = await runTransaction(db, async (transaction: any) => {
-      // 1. Fetch all product documents
-      const productDocMap = new Map<string, any>();
-      for (const pId of Object.keys(aggregatedQuantities)) {
-        const pRef = doc(db, 'products', pId);
-        const pSnap = await transaction.get(pRef);
-        if (!pSnap.exists()) {
-          throw new Error(`Product with ID "${pId}" does not exist in inventory.`);
-        }
-        productDocMap.set(pId, { id: pSnap.id, ...pSnap.data() });
+    // 1. Fetch all product documents
+    const productDocMap = new Map<string, any>();
+    for (const pId of Object.keys(aggregatedQuantities)) {
+      let prodData = await getFirestoreDocWithToken('products', pId, idToken).catch(() => null);
+      if (!prodData && db) {
+        const pSnap = await getDoc(doc(db, 'products', pId));
+        if (pSnap.exists()) prodData = { id: pSnap.id, ...pSnap.data() };
       }
-
-      // 2. Validate stock
-      for (const [pId, totalQty] of Object.entries(aggregatedQuantities)) {
-        const prod = productDocMap.get(pId);
-        const currentStock = Number(prod.stock ?? 0);
-        if (currentStock < totalQty) {
-          throw new Error(`Insufficient stock for "${prod.name}". Available: ${currentStock}, Requested: ${totalQty}.`);
-        }
+      if (!prodData) {
+        return res.status(400).json({ success: false, error: `Product with ID "${pId}" does not exist in inventory.` });
       }
+      productDocMap.set(pId, { id: pId, ...prodData });
+    }
 
-      // 3. Process items and calculate totals
-      const processedItems: any[] = [];
-      let totalWholesaleCost = 0;
-      let calculatedTotalCOD = 0;
-      let calculatedTotalProfit = 0;
-      let totalUnits = 0;
-
-      for (const item of items) {
-        const pId = String(item.productId).trim();
-        const prod = productDocMap.get(pId);
-        const itemQty = Number(item.quantity);
-        totalUnits += itemQty;
-
-        // Custom price override or standard tier calculation
-        let unitPrice = 0;
-        if (item.unitPrice !== undefined && item.unitPrice !== null && !isNaN(Number(item.unitPrice)) && Number(item.unitPrice) >= 0) {
-          unitPrice = Number(item.unitPrice);
-        } else if (itemQty >= 50 && prod.wholesalePrice50Plus && Number(prod.wholesalePrice50Plus) > 0) {
-          unitPrice = Number(prod.wholesalePrice50Plus);
-        } else if (prod.wholesalePrice && Number(prod.wholesalePrice) > 0) {
-          unitPrice = Number(prod.wholesalePrice);
-        } else {
-          unitPrice = Number(prod.retailPrice ?? prod.price ?? 0);
-        }
-
-        const itemTotal = Math.round(unitPrice * itemQty * 100) / 100;
-        totalWholesaleCost += itemTotal;
-
-        const codUnitPrice = (item.customCodPrice !== undefined && item.customCodPrice !== null && !isNaN(Number(item.customCodPrice)))
-          ? Number(item.customCodPrice)
-          : (item.CODUnitPrice !== undefined && item.CODUnitPrice !== null && !isNaN(Number(item.CODUnitPrice)))
-          ? Number(item.CODUnitPrice)
-          : (prod.retailPrice ?? prod.price ?? unitPrice);
-
-        const itemCodValue = Math.round(codUnitPrice * itemQty * 100) / 100;
-        const itemProfit = Math.round((codUnitPrice - unitPrice) * itemQty * 100) / 100;
-        calculatedTotalCOD += itemCodValue;
-        calculatedTotalProfit += itemProfit;
-
-        processedItems.push({
-          productId: prod.id,
-          productName: prod.name || item.name || '',
-          sku: prod.barcode || prod.sku || item.sku || '',
-          barcode: prod.barcode || '',
-          image: prod.image || item.image || '',
-          quantity: itemQty,
-          wholesaleTier: itemQty >= 50 ? 'tier50_plus' : 'tier1_49',
-          wholesaleUnitPrice: unitPrice,
-          CODUnitPrice: codUnitPrice,
-          wholesaleCost: itemTotal,
-          CODValue: itemCodValue,
-          profit: itemProfit
+    // 2. Validate stock
+    for (const [pId, totalQty] of Object.entries(aggregatedQuantities)) {
+      const prod = productDocMap.get(pId);
+      const currentStock = Number(prod.stock ?? 0);
+      if (currentStock < totalQty) {
+        return res.status(400).json({
+          success: false,
+          error: `Insufficient stock for "${prod.name}". Available: ${currentStock}, Requested: ${totalQty}.`
         });
       }
+    }
 
-      const validDeliveryCharge = Math.max(0, Number(deliveryCharge) || 0);
-      const validDiscount = Math.max(0, Number(discount) || 0);
-      const finalAmount = Math.max(0, Math.round((totalWholesaleCost + validDeliveryCharge - validDiscount) * 100) / 100);
-      const validPaidAmount = Math.max(0, Math.min(finalAmount, Number(paidAmount) || 0));
-      const dueAmount = Math.max(0, Math.round((finalAmount - validPaidAmount) * 100) / 100);
+    // 3. Process items and calculate totals
+    const processedItems: any[] = [];
+    let totalWholesaleCost = 0;
+    let calculatedTotalCOD = 0;
+    let calculatedTotalProfit = 0;
+    let totalUnits = 0;
 
-      const orderNumber = generateWholesaleOrderNumber();
-      const orderId = `ws-ord-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    for (const item of items) {
+      const pId = String(item.productId).trim();
+      const prod = productDocMap.get(pId);
+      const itemQty = Number(item.quantity);
+      totalUnits += itemQty;
 
-      const orderPaymentStatus = dueAmount === 0 && finalAmount > 0 ? 'paid' : (validPaidAmount > 0 ? 'partial' : 'unpaid');
+      let unitPrice = 0;
+      if (item.unitPrice !== undefined && item.unitPrice !== null && !isNaN(Number(item.unitPrice)) && Number(item.unitPrice) >= 0) {
+        unitPrice = Number(item.unitPrice);
+      } else if (itemQty >= 50 && prod.wholesalePrice50Plus && Number(prod.wholesalePrice50Plus) > 0) {
+        unitPrice = Number(prod.wholesalePrice50Plus);
+      } else if (prod.wholesalePrice && Number(prod.wholesalePrice) > 0) {
+        unitPrice = Number(prod.wholesalePrice);
+      } else {
+        unitPrice = Number(prod.retailPrice ?? prod.price ?? 0);
+      }
 
-      const incomingCheckoutInfo = req.body.checkoutInfo || {};
-      const resolvedCheckoutType = incomingCheckoutInfo.checkoutType === 'PARCEL_COURIER' || incomingCheckoutInfo.checkoutType === 'PARCEL'
-        ? 'PARCEL'
-        : 'COD';
+      const itemTotal = Math.round(unitPrice * itemQty * 100) / 100;
+      totalWholesaleCost += itemTotal;
 
-      const wholesaleOrderDoc = {
-        id: orderId,
-        orderNumber,
-        customer: customerDetails,
-        items: processedItems,
-        totalUnits,
-        totalWholesaleCost,
-        totalCODValue: incomingCheckoutInfo.codPrice !== undefined && incomingCheckoutInfo.codPrice !== null
-          ? Number(incomingCheckoutInfo.codPrice)
-          : calculatedTotalCOD,
-        totalProfit: calculatedTotalProfit,
-        deliveryCharge: validDeliveryCharge,
-        discount: validDiscount,
-        finalAmount,
-        paidAmount: validPaidAmount,
-        dueAmount,
-        checkoutInfo: {
-          checkoutType: resolvedCheckoutType,
-          deliveryName: incomingCheckoutInfo.deliveryName || shippingAddress?.deliveryName || customerDetails.customerName,
-          deliveryPhone: incomingCheckoutInfo.deliveryPhone || shippingAddress?.deliveryPhone || customerDetails.contactNumber,
-          deliveryAddress: incomingCheckoutInfo.deliveryAddress || shippingAddress?.deliveryAddress || wsCustData?.businessAddress || wsCustData?.location || '',
-          courier: incomingCheckoutInfo.courier || shippingAddress?.courier || 'Steadfast',
-          parcelId: incomingCheckoutInfo.parcelId || '',
-          velouriaId: incomingCheckoutInfo.velouriaId || '',
-          orderNote: incomingCheckoutInfo.orderNote || shippingAddress?.orderNote || notes || '',
-          codPrice: incomingCheckoutInfo.codPrice !== undefined && incomingCheckoutInfo.codPrice !== null
-            ? Number(incomingCheckoutInfo.codPrice)
-            : calculatedTotalCOD
-        },
-        status: status || 'confirmed',
-        paymentStatus: orderPaymentStatus,
-        stock_deducted: true,
-        stockDeducted: true,
-        stock_restored: false,
-        stockRestored: false,
-        orderSource: 'admin_dashboard',
-        createdBy: String(createdBy || 'Super Admin'),
-        notes: notes ? String(notes).trim() : '',
-        orderDate: orderDateStr,
-        createdAt: orderDateIso,
-        updatedAt: nowIso
-      };
+      const codUnitPrice = (item.customCodPrice !== undefined && item.customCodPrice !== null && !isNaN(Number(item.customCodPrice)))
+        ? Number(item.customCodPrice)
+        : (item.CODUnitPrice !== undefined && item.CODUnitPrice !== null && !isNaN(Number(item.CODUnitPrice)))
+        ? Number(item.CODUnitPrice)
+        : (prod.retailPrice ?? prod.price ?? unitPrice);
 
-      // 4. Update customer ledger & statistics
-      const custSnap = await transaction.get(wsCustomerRef);
-      if (custSnap.exists()) {
-        const cData = custSnap.data();
-        const curOrders = Number(cData.totalOrders || 0);
-        const curPurchase = Number(cData.totalWholesalePurchase || 0);
-        const curPaid = Number(cData.totalPaid || 0);
-        const curDue = Number(cData.totalDue || 0);
+      const itemCodValue = Math.round(codUnitPrice * itemQty * 100) / 100;
+      const itemProfit = Math.round((codUnitPrice - unitPrice) * itemQty * 100) / 100;
+      calculatedTotalCOD += itemCodValue;
+      calculatedTotalProfit += itemProfit;
 
-        const newPurchase = curPurchase + finalAmount;
-        const newPaid = curPaid + validPaidAmount;
-        const newDue = curDue + dueAmount;
+      processedItems.push({
+        productId: prod.id,
+        productName: prod.name || item.name || '',
+        sku: prod.barcode || prod.sku || item.sku || '',
+        barcode: prod.barcode || '',
+        image: prod.image || item.image || '',
+        quantity: itemQty,
+        wholesaleTier: itemQty >= 50 ? 'tier50_plus' : 'tier1_49',
+        wholesaleUnitPrice: unitPrice,
+        CODUnitPrice: codUnitPrice,
+        wholesaleCost: itemTotal,
+        CODValue: itemCodValue,
+        profit: itemProfit
+      });
+    }
 
-        transaction.update(wsCustomerRef, {
+    const validDeliveryCharge = Math.max(0, Number(deliveryCharge) || 0);
+    const validDiscount = Math.max(0, Number(discount) || 0);
+    const finalAmount = Math.max(0, Math.round((totalWholesaleCost + validDeliveryCharge - validDiscount) * 100) / 100);
+    const validPaidAmount = Math.max(0, Math.min(finalAmount, Number(paidAmount) || 0));
+    const dueAmount = Math.max(0, Math.round((finalAmount - validPaidAmount) * 100) / 100);
+
+    const orderNumber = generateWholesaleOrderNumber();
+    const orderId = `ws-ord-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    const orderPaymentStatus = dueAmount === 0 && finalAmount > 0 ? 'paid' : (validPaidAmount > 0 ? 'partial' : 'unpaid');
+
+    const incomingCheckoutInfo = req.body.checkoutInfo || {};
+    const resolvedCheckoutType = incomingCheckoutInfo.checkoutType === 'PARCEL_COURIER' || incomingCheckoutInfo.checkoutType === 'PARCEL'
+      ? 'PARCEL'
+      : 'COD';
+
+    const hasExplicitCodPrice =
+      incomingCheckoutInfo.codPrice !== undefined &&
+      incomingCheckoutInfo.codPrice !== null &&
+      incomingCheckoutInfo.codPrice !== '' &&
+      !isNaN(Number(incomingCheckoutInfo.codPrice)) &&
+      Number(incomingCheckoutInfo.codPrice) >= 0;
+
+    const finalCODValue = hasExplicitCodPrice
+      ? Math.round(Number(incomingCheckoutInfo.codPrice) * 100) / 100
+      : Math.round(calculatedTotalCOD * 100) / 100;
+
+    const finalTotalProfit = hasExplicitCodPrice
+      ? Math.round((finalCODValue - totalWholesaleCost) * 100) / 100
+      : Math.round(calculatedTotalProfit * 100) / 100;
+
+    const resolvedCheckoutInfo = resolvedCheckoutType === 'PARCEL'
+      ? {
+          checkoutType: 'PARCEL' as const,
+          parcelId: String(incomingCheckoutInfo.parcelId || '').trim(),
+          velouriaId: String(incomingCheckoutInfo.velouriaId || '').trim(),
+          deliveryName: String(incomingCheckoutInfo.deliveryName || shippingAddress?.deliveryName || customerDetails.customerName).trim(),
+          deliveryPhone: String(incomingCheckoutInfo.deliveryPhone || shippingAddress?.deliveryPhone || '').trim(),
+          deliveryAddress: String(incomingCheckoutInfo.deliveryAddress || '').trim(),
+          courier: String(incomingCheckoutInfo.courier || shippingAddress?.courier || 'Steadfast').trim(),
+          orderNote: String(incomingCheckoutInfo.orderNote || shippingAddress?.orderNote || notes || '').trim(),
+          codPrice: finalCODValue
+        }
+      : {
+          checkoutType: 'COD' as const,
+          deliveryName: String(incomingCheckoutInfo.deliveryName || shippingAddress?.deliveryName || customerDetails.customerName).trim(),
+          deliveryPhone: String(incomingCheckoutInfo.deliveryPhone || shippingAddress?.deliveryPhone || customerDetails.contactNumber).trim(),
+          deliveryAddress: String(incomingCheckoutInfo.deliveryAddress || shippingAddress?.deliveryAddress || wsCustData?.businessAddress || wsCustData?.location || '').trim(),
+          courier: String(incomingCheckoutInfo.courier || shippingAddress?.courier || 'Steadfast').trim(),
+          parcelId: '',
+          velouriaId: '',
+          orderNote: String(incomingCheckoutInfo.orderNote || shippingAddress?.orderNote || notes || '').trim(),
+          codPrice: finalCODValue
+        };
+
+    const wholesaleOrderDoc = stripUndefinedFields({
+      id: orderId,
+      orderNumber,
+      userId: ownerUserId,
+      customerId: cleanCustomerId,
+      wholesaleCustomerId: cleanCustomerId,
+      customer: customerDetails,
+      items: processedItems,
+      totalUnits,
+      totalWholesaleCost,
+      totalCODValue: finalCODValue,
+      totalProfit: finalTotalProfit,
+      deliveryCharge: validDeliveryCharge,
+      discount: validDiscount,
+      finalAmount,
+      paidAmount: validPaidAmount,
+      dueAmount,
+      checkoutInfo: resolvedCheckoutInfo,
+      status: status || 'confirmed',
+      paymentStatus: orderPaymentStatus,
+      stock_deducted: true,
+      stockDeducted: true,
+      stock_restored: false,
+      stockRestored: false,
+      ledgerSynced: true,
+      orderSource: 'admin_dashboard',
+      createdBy: String(createdBy || 'Super Admin'),
+      notes: notes ? String(notes).trim() : '',
+      orderDate: orderDateStr,
+      createdAt: orderDateIso,
+      updatedAt: nowIso
+    });
+
+    // 4. Save wholesale order via authenticated staff token
+    await setFirestoreDocWithToken('wholesale_orders', orderId, wholesaleOrderDoc, idToken, false);
+
+    // 5. Update customer ledger & statistics
+    if (wsCustData) {
+      const curOrders = Number(wsCustData.totalOrders || 0);
+      const curPurchase = Number(wsCustData.totalWholesalePurchase || 0);
+      const curPaid = Number(wsCustData.totalPaid || 0);
+      const curDue = Number(wsCustData.totalDue || 0);
+
+      const newPurchase = curPurchase + finalAmount;
+      const newPaid = curPaid + validPaidAmount;
+      const newDue = curDue + dueAmount;
+
+      await setFirestoreDocWithToken(
+        'wholesale_customers',
+        cleanCustomerId,
+        {
           totalOrders: curOrders + 1,
           totalWholesalePurchase: newPurchase,
           totalPaid: newPaid,
           totalDue: newDue,
           currentDue: newDue,
           updatedAt: nowIso
-        });
-      }
+        },
+        idToken,
+        true
+      );
+    }
 
-      // 5. If advance paid amount > 0, record payment
-      if (validPaidAmount > 0) {
-        const paymentId = `wp-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
-        const paymentRef = doc(db, 'wholesale_payments', paymentId);
-        transaction.set(paymentRef, {
+    // 6. If advance paid amount > 0, record payment
+    if (validPaidAmount > 0) {
+      const paymentId = `wp-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+      await setFirestoreDocWithToken(
+        'wholesale_payments',
+        paymentId,
+        {
           id: paymentId,
           wholesaleCustomerId: cleanCustomerId,
+          userId: ownerUserId,
           amount: validPaidAmount,
           paymentMethod: paymentMethod || 'Cash',
           reference: paymentReference || `Advance for Order #${orderNumber}`,
           note: `Admin order advance payment for Order #${orderNumber}`,
           createdBy: String(createdBy || 'Super Admin'),
-          orderId: orderId,
-          orderNumber: orderNumber,
+          orderId,
+          orderNumber,
           paymentDate: orderDateStr,
           previousDue: Number(wsCustData?.totalDue || 0),
           remainingDue: Math.max(0, Number(wsCustData?.totalDue || 0) + dueAmount),
           createdAt: orderDateIso
-        });
-      }
+        },
+        idToken,
+        false
+      );
+    }
 
-      // 6. Deduct stock and create inventory logs
-      for (const [pId, totalQty] of Object.entries(aggregatedQuantities)) {
-        const prod = productDocMap.get(pId);
-        const prevStock = Number(prod.stock ?? 0);
-        const newStock = prevStock - totalQty;
+    // 7. Deduct stock and create inventory logs
+    for (const [pId, totalQty] of Object.entries(aggregatedQuantities)) {
+      const prod = productDocMap.get(pId);
+      const prevStock = Number(prod.stock ?? 0);
+      const newStock = Math.max(0, prevStock - totalQty);
 
-        const pRef = doc(db, 'products', pId);
-        transaction.update(pRef, {
-          stock: newStock,
-          updated_at: nowIso
-        });
+      await setFirestoreDocWithToken('products', pId, { stock: newStock, updated_at: nowIso }, idToken, true);
 
-        // Inventory log
-        const logDocRef = doc(collection(db, 'inventory_logs'));
-        transaction.set(logDocRef, {
-          id: logDocRef.id,
+      const logId = `inv-adm-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      await setFirestoreDocWithToken(
+        'inventory_logs',
+        logId,
+        {
+          id: logId,
           productId: pId,
           productName: prod.name || '',
           type: 'sale',
           quantity: newStock,
           change: -totalQty,
           previousStock: prevStock,
-          newStock: newStock,
-          prevStock: prevStock,
+          newStock,
+          prevStock,
           reason: `Super Admin Wholesale Order #${orderNumber} (${customerDetails.customerName})`,
           source: 'WHOLESALE_ADMIN',
-          orderId: orderId,
-          orderNumber: orderNumber,
+          orderId,
+          orderNumber,
           orderType: 'wholesale',
           customer: customerDetails.customerName,
           userId: cleanCustomerId,
           performedBy: String(createdBy || 'Super Admin'),
           createdAt: orderDateIso,
           timestamp: orderDateIso
-        });
+        },
+        idToken,
+        false
+      ).catch(() => {});
 
-        // Stock movement
-        const movementDocRef = doc(collection(db, 'stock_movements'));
-        transaction.set(movementDocRef, {
-          id: movementDocRef.id,
+      const movId = `mov-adm-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      await setFirestoreDocWithToken(
+        'stock_movements',
+        movId,
+        {
+          id: movId,
           productId: pId,
           productName: prod.name || '',
-          orderId: orderId,
+          orderId,
           wholesaleOrderId: orderId,
           orderType: 'wholesale',
           quantity: -totalQty,
@@ -8386,39 +8519,30 @@ app.post("/api/wholesale/orders/admin-create", verifyFinanceAuth, async (req, re
           source: 'WHOLESALE_ADMIN',
           performedBy: String(createdBy || 'Super Admin'),
           previousStock: prevStock,
-          newStock: newStock,
+          newStock,
           reason: `Super Admin Wholesale Order #${orderNumber}`,
           customer: customerDetails.customerName,
           userId: cleanCustomerId,
           createdAt: orderDateIso,
           timestamp: orderDateIso
-        });
-      }
-
-      // 7. Save wholesale order
-      const wholesaleOrderRef = doc(db, 'wholesale_orders', orderId);
-      transaction.set(wholesaleOrderRef, wholesaleOrderDoc);
-
-      return wholesaleOrderDoc;
-    });
+        },
+        idToken,
+        false
+      ).catch(() => {});
+    }
 
     return res.status(201).json({
       success: true,
-      order: committedOrder,
-      orderId: committedOrder.id,
-      orderNumber: committedOrder.orderNumber,
-      message: `Admin Wholesale Order #${committedOrder.orderNumber} created successfully!`
+      order: wholesaleOrderDoc,
+      orderId: wholesaleOrderDoc.id,
+      orderNumber: wholesaleOrderDoc.orderNumber,
+      message: `Admin Wholesale Order #${wholesaleOrderDoc.orderNumber} created successfully!`
     });
   } catch (err: any) {
-    if (err?.message?.includes('permission') || err?.code === 'permission-denied') {
-      console.warn("[Admin Wholesale Order Engine] Server client permission notice. Delegating to authenticated client session.");
-    } else {
-      console.error("[Admin Wholesale Order Engine] Error:", err);
-    }
-    return res.status(403).json({
+    console.error("[Admin Wholesale Order Engine] Error:", err);
+    return res.status(400).json({
       success: false,
-      error: err.message || "Server transaction unauthenticated. Please execute via client session.",
-      delegatedToClient: true
+      error: err.message || "Failed to create admin wholesale order."
     });
   }
 });
@@ -8657,12 +8781,14 @@ app.post("/api/wholesale/orders/:orderId/cancel", verifyStaffOrWholesaleAuth, as
  * Update wholesale order status with transition validation & cancellation inventory handling
  */
 app.patch("/api/wholesale/orders/:orderId/status", verifyAdminAuth, async (req, res) => {
-  if (!db) {
+  const idToken = getIdTokenFromRequest(req);
+  if (!db && !idToken) {
     return res.status(500).json({ success: false, error: "Database not initialized" });
   }
 
   const { orderId } = req.params;
   const { status, notes, updatedBy } = req.body;
+  const cleanOrderId = String(orderId).trim();
 
   const validStatuses = ['pending', 'confirmed', 'processing', 'ready', 'delivered', 'cancelled'];
   if (!status || !validStatuses.includes(status)) {
@@ -8673,67 +8799,61 @@ app.patch("/api/wholesale/orders/:orderId/status", verifyAdminAuth, async (req, 
   }
 
   try {
-    const orderRef = doc(db, 'wholesale_orders', String(orderId).trim());
     const nowIso = new Date().toISOString();
+    const staffActor = updatedBy ? String(updatedBy).trim() : 'Staff';
+    let orderData = await getFirestoreDocWithToken('wholesale_orders', cleanOrderId, idToken).catch(() => null);
+    if (!orderData && db) {
+      const snap = await getDoc(doc(db, 'wholesale_orders', cleanOrderId)).catch(() => null);
+      if (snap && snap.exists()) orderData = { id: snap.id, ...snap.data() };
+    }
+
+    if (!orderData) {
+      return res.status(404).json({ success: false, error: "Wholesale order not found" });
+    }
 
     if (status === 'cancelled') {
-      // Use transactional cancellation to guarantee inventory restoration
-      const updatedOrder = await runTransaction(db, async (transaction: any) => {
-        const snap = await transaction.get(orderRef);
-        if (!snap.exists()) {
-          throw new Error("Wholesale order not found");
-        }
-        const orderData = snap.data();
-        if (orderData.status === 'cancelled') {
-          return orderData;
-        }
+      if (orderData.status === 'cancelled') {
+        return res.json({
+          success: true,
+          orderId: cleanOrderId,
+          status: 'cancelled',
+          order: orderData,
+          message: 'Wholesale order is already cancelled.'
+        });
+      }
 
-        const cancelNote = notes ? String(notes).trim() : 'Status changed to Cancelled';
-        const staffActor = updatedBy ? String(updatedBy).trim() : 'Staff';
+      const cancelNote = notes ? String(notes).trim() : 'Status changed to Cancelled';
+      const needsStockRestoration =
+        (orderData.stock_deducted === true || orderData.stockDeducted === true) &&
+        orderData.stock_restored !== true &&
+        orderData.stockRestored !== true;
 
-        const needsStockRestoration = 
-          (orderData.stock_deducted === true || orderData.stockDeducted === true) &&
-          orderData.stock_restored !== true &&
-          orderData.stockRestored !== true;
-
-        if (needsStockRestoration && Array.isArray(orderData.items)) {
-          const itemsToRestore: Record<string, { qty: number; name: string }> = {};
-          for (const item of orderData.items) {
-            if (item.productId && item.quantity > 0) {
-              const pId = String(item.productId).trim();
-              if (!itemsToRestore[pId]) {
-                itemsToRestore[pId] = { qty: 0, name: item.productName || 'Product' };
-              }
-              itemsToRestore[pId].qty += Number(item.quantity);
+      if (needsStockRestoration && Array.isArray(orderData.items)) {
+        const itemsToRestore: Record<string, { qty: number; name: string }> = {};
+        for (const item of orderData.items) {
+          if (item.productId && item.quantity > 0) {
+            const pId = String(item.productId).trim();
+            if (!itemsToRestore[pId]) {
+              itemsToRestore[pId] = { qty: 0, name: item.productName || 'Product' };
             }
+            itemsToRestore[pId].qty += Number(item.quantity);
           }
+        }
 
-          // PHASE 1: READS - Fetch all product documents first
-          const productSnapMap = new Map<string, any>();
-          for (const pId of Object.keys(itemsToRestore)) {
-            const pRef = doc(db, 'products', pId);
-            const pSnap = await transaction.get(pRef);
-            if (pSnap.exists()) {
-              productSnapMap.set(pId, { ref: pRef, data: pSnap.data() });
-            }
-          }
+        for (const [pId, { qty, name }] of Object.entries(itemsToRestore)) {
+          const pData = await getFirestoreDocWithToken('products', pId, idToken).catch(() => null);
+          if (pData) {
+            const currentStock = Number(pData.stock ?? 0);
+            const restoredStock = currentStock + qty;
 
-          // PHASE 2: WRITES - Update stocks and create logs/movements
-          for (const [pId, { qty, name }] of Object.entries(itemsToRestore)) {
-            const productEntry = productSnapMap.get(pId);
-            if (productEntry) {
-              const pData = productEntry.data;
-              const currentStock = Number(pData.stock ?? 0);
-              const restoredStock = currentStock + qty;
+            await setFirestoreDocWithToken('products', pId, { stock: restoredStock, updated_at: nowIso }, idToken, true);
 
-              transaction.update(productEntry.ref, {
-                stock: restoredStock,
-                updated_at: nowIso
-              });
-
-              const logDocRef = doc(collection(db, 'inventory_logs'));
-              transaction.set(logDocRef, {
-                id: logDocRef.id,
+            const logId = `inv-ret-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+            await setFirestoreDocWithToken(
+              'inventory_logs',
+              logId,
+              {
+                id: logId,
                 productId: pId,
                 productName: pData.name || name,
                 type: 'stock_in',
@@ -8742,21 +8862,27 @@ app.patch("/api/wholesale/orders/:orderId/status", verifyAdminAuth, async (req, 
                 previousStock: currentStock,
                 newStock: restoredStock,
                 prevStock: currentStock,
-                reason: `Cancelled Wholesale Order Return #${orderData.orderNumber || orderId} (${cancelNote})`,
+                reason: `Cancelled Wholesale Order Return #${orderData.orderNumber || cleanOrderId} (${cancelNote})`,
                 source: 'WHOLESALE',
                 orderId: orderData.id,
                 orderNumber: orderData.orderNumber,
                 orderType: 'wholesale',
                 customer: orderData.customer?.customerName || 'Wholesale Partner',
-                userId: orderData.customer?.userId || '',
+                userId: orderData.customer?.userId || orderData.userId || '',
                 performedBy: staffActor,
                 createdAt: nowIso,
                 timestamp: nowIso
-              });
+              },
+              idToken,
+              false
+            ).catch(() => {});
 
-              const movementDocRef = doc(collection(db, 'stock_movements'));
-              transaction.set(movementDocRef, {
-                id: movementDocRef.id,
+            const movId = `mov-ret-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+            await setFirestoreDocWithToken(
+              'stock_movements',
+              movId,
+              {
+                id: movId,
                 productId: pId,
                 productName: pData.name || name,
                 orderId: orderData.id,
@@ -8768,45 +8894,41 @@ app.patch("/api/wholesale/orders/:orderId/status", verifyAdminAuth, async (req, 
                 performedBy: staffActor,
                 previousStock: currentStock,
                 newStock: restoredStock,
-                reason: `Cancelled Wholesale Order Return #${orderData.orderNumber || orderId} (${cancelNote})`,
+                reason: `Cancelled Wholesale Order Return #${orderData.orderNumber || cleanOrderId} (${cancelNote})`,
                 customer: orderData.customer?.customerName || 'Wholesale Partner',
-                userId: orderData.customer?.userId || '',
+                userId: orderData.customer?.userId || orderData.userId || '',
                 createdAt: nowIso,
                 timestamp: nowIso
-              });
-            }
+              },
+              idToken,
+              false
+            ).catch(() => {});
           }
         }
+      }
 
-        const updates = {
-          status: 'cancelled',
-          stock_restored: true,
-          stockRestored: true,
-          cancelReason: cancelNote,
-          cancelledAt: nowIso,
-          cancelledBy: staffActor,
-          updatedAt: nowIso
-        };
+      const updates = {
+        status: 'cancelled',
+        stock_restored: needsStockRestoration ? true : Boolean(orderData.stock_restored),
+        stockRestored: needsStockRestoration ? true : Boolean(orderData.stockRestored),
+        cancelReason: cancelNote,
+        cancelledAt: nowIso,
+        cancelledBy: staffActor,
+        updatedAt: nowIso
+      };
 
-        transaction.update(orderRef, updates);
-        return { ...orderData, ...updates };
-      });
+      await setFirestoreDocWithToken('wholesale_orders', cleanOrderId, updates, idToken, true);
 
       return res.json({
         success: true,
-        orderId,
+        orderId: cleanOrderId,
         status: 'cancelled',
-        order: updatedOrder,
-        message: `Wholesale order status updated to "cancelled" and stock restored successfully.`
+        order: { ...orderData, ...updates },
+        message: `Wholesale order status updated to "cancelled" successfully.`
       });
     }
 
-    // Normal non-cancellation status update
-    const snap = await getDoc(orderRef);
-    if (!snap.exists()) {
-      return res.status(404).json({ success: false, error: "Wholesale order not found" });
-    }
-
+    // Non-cancellation status update: if moving a wholesaler-submitted pending order to active fulfillment, deduct stock & sync ledger once
     const updates: any = {
       status,
       updatedAt: nowIso
@@ -8814,11 +8936,102 @@ app.patch("/api/wholesale/orders/:orderId/status", verifyAdminAuth, async (req, 
     if (notes) updates.notes = notes;
     if (updatedBy) updates.lastUpdatedBy = updatedBy;
 
-    await setDoc(orderRef, updates, { merge: true });
+    const shouldDeductStockNow =
+      ['confirmed', 'processing', 'ready', 'delivered'].includes(status) &&
+      orderData.stock_deducted !== true &&
+      orderData.stockDeducted !== true &&
+      Array.isArray(orderData.items) &&
+      orderData.items.length > 0;
+
+    if (shouldDeductStockNow) {
+      const itemsToDeduct: Record<string, { qty: number; name: string }> = {};
+      for (const item of orderData.items) {
+        if (item.productId && item.quantity > 0) {
+          const pId = String(item.productId).trim();
+          if (!itemsToDeduct[pId]) itemsToDeduct[pId] = { qty: 0, name: item.productName || 'Product' };
+          itemsToDeduct[pId].qty += Number(item.quantity);
+        }
+      }
+
+      for (const [pId, { qty, name }] of Object.entries(itemsToDeduct)) {
+        const pData = await getFirestoreDocWithToken('products', pId, idToken).catch(() => null);
+        if (pData) {
+          const prevStock = Number(pData.stock ?? 0);
+          const newStock = Math.max(0, prevStock - qty);
+          await setFirestoreDocWithToken('products', pId, { stock: newStock, updated_at: nowIso }, idToken, true);
+
+          const logId = `inv-cnf-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+          await setFirestoreDocWithToken(
+            'inventory_logs',
+            logId,
+            {
+              id: logId,
+              productId: pId,
+              productName: pData.name || name,
+              type: 'sale',
+              quantity: newStock,
+              change: -qty,
+              previousStock: prevStock,
+              newStock,
+              prevStock,
+              reason: `Wholesale Order Confirmed #${orderData.orderNumber || cleanOrderId}`,
+              source: 'WHOLESALE',
+              orderId: orderData.id,
+              orderNumber: orderData.orderNumber,
+              orderType: 'wholesale',
+              customer: orderData.customer?.customerName || 'Wholesale Partner',
+              userId: orderData.customer?.userId || orderData.userId || '',
+              performedBy: staffActor,
+              createdAt: nowIso,
+              timestamp: nowIso
+            },
+            idToken,
+            false
+          ).catch(() => {});
+        }
+      }
+
+      updates.stock_deducted = true;
+      updates.stockDeducted = true;
+    }
+
+    const shouldSyncLedgerNow =
+      ['confirmed', 'processing', 'ready', 'delivered'].includes(status) &&
+      orderData.ledgerSynced !== true;
+
+    if (shouldSyncLedgerNow) {
+      const custId = orderData.wholesaleCustomerId || orderData.customer?.wholesaleCustomerId || orderData.userId;
+      if (custId) {
+        const wsCust = await getFirestoreDocWithToken('wholesale_customers', custId, idToken).catch(() => null);
+        if (wsCust) {
+          const curOrders = Number(wsCust.totalOrders || 0);
+          const curPurchase = Number(wsCust.totalWholesalePurchase || 0);
+          const curPaid = Number(wsCust.totalPaid || 0);
+          const newPurchase = curPurchase + Number(orderData.finalAmount || 0);
+          const newDue = Math.max(0, newPurchase - curPaid);
+          await setFirestoreDocWithToken(
+            'wholesale_customers',
+            custId,
+            {
+              totalOrders: curOrders + 1,
+              totalWholesalePurchase: newPurchase,
+              totalDue: newDue,
+              currentDue: newDue,
+              updatedAt: nowIso
+            },
+            idToken,
+            true
+          ).catch(() => {});
+        }
+      }
+      updates.ledgerSynced = true;
+    }
+
+    await setFirestoreDocWithToken('wholesale_orders', cleanOrderId, updates, idToken, true);
 
     return res.json({
       success: true,
-      orderId,
+      orderId: cleanOrderId,
       status,
       message: `Wholesale order status updated to "${status}" successfully.`
     });

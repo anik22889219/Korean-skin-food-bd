@@ -2132,6 +2132,12 @@ export const WholesaleProfilePage: React.FC = () => {
                       <span className="font-mono font-bold text-indigo-600">{(selectedOrder.checkoutInfo as any).parcelId}</span>
                     </div>
                   )}
+                  {(selectedOrder.checkoutInfo as any)?.velouriaId && (
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-gray-500">Velouria ID / Reference:</span>
+                      <span className="font-mono font-bold text-gray-900">{(selectedOrder.checkoutInfo as any).velouriaId}</span>
+                    </div>
+                  )}
 
                   {selectedOrder.checkoutInfo?.orderNote && (
                     <div className="pt-2 border-t border-gray-200">

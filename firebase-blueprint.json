@@ -536,6 +536,9 @@
       "properties": {
         "id": { "type": "string" },
         "orderNumber": { "type": "string" },
+        "userId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "wholesaleCustomerId": { "type": "string" },
         "customer": {
           "type": "object",
           "properties": {
