@@ -3,6 +3,8 @@ import { WholesaleCustomer, WholesaleOrder, Product } from '../types';
 import { productService } from '../services/productService';
 import { wholesaleService } from '../services/wholesaleService';
 import { wholesaleOrderService } from '../services/wholesaleOrderService';
+import { auth } from '../services/firebase';
+import { getWholesalePrice } from '../utils/pricing';
 import { 
   X, 
   Search, 
@@ -46,14 +48,17 @@ interface AdminWholesaleOrderModalProps {
   onClose: () => void;
   initialCustomer?: WholesaleCustomer | null;
   onOrderCreated?: (order: WholesaleOrder) => void;
+  mode?: 'admin' | 'wholesaler';
 }
 
 export function AdminWholesaleOrderModal({
   isOpen,
   onClose,
   initialCustomer,
-  onOrderCreated
+  onOrderCreated,
+  mode = 'admin'
 }: AdminWholesaleOrderModalProps) {
+  const isWholesalerMode = mode === 'wholesaler';
   // Data State
   const [allCustomers, setAllCustomers] = useState<WholesaleCustomer[]>([]);
   const [allProducts, setAllProducts] = useState<Product[]>([]);
@@ -111,10 +116,14 @@ export function AdminWholesaleOrderModal({
       setAllProducts(prods);
     });
 
-    // Load customers
-    wholesaleService.getAllWholesaleCustomers().then(custs => {
-      setAllCustomers(custs);
-    });
+    // Load customers (staff/admin mode only; wholesalers cannot list all wholesale_customers)
+    if (!isWholesalerMode) {
+      wholesaleService.getAllWholesaleCustomers().then(custs => {
+        setAllCustomers(custs);
+      }).catch((err) => {
+        console.warn('[AdminWholesaleOrderModal] Failed to load customers:', err);
+      });
+    }
 
     // If initial customer passed, pre-select
     if (initialCustomer) {
@@ -216,18 +225,26 @@ export function AdminWholesaleOrderModal({
         setErrorMessage(`Cannot add more. Available stock for "${product.name}" is ${currentStock}.`);
         return;
       }
-      setOrderItems(prev => prev.map((item, idx) => 
-        idx === existingIndex ? { ...item, quantity: item.quantity + 1 } : item
+      const nextQty = currentQty + 1;
+      setOrderItems(prev => prev.map((item, idx) =>
+        idx === existingIndex
+          ? {
+              ...item,
+              quantity: nextQty,
+              ...(isWholesalerMode ? { unitPrice: getWholesalePrice(product, nextQty) } : {})
+            }
+          : item
       ));
     } else {
+      const resolvedInitialPrice = isWholesalerMode ? getWholesalePrice(product, 1) : initialPrice;
       setOrderItems(prev => [
         ...prev,
         {
           productId: product.id,
           product,
           quantity: 1,
-          unitPrice: initialPrice,
-          customCodPrice: initialPrice
+          unitPrice: resolvedInitialPrice,
+          customCodPrice: resolvedInitialPrice
         }
       ]);
     }
@@ -244,7 +261,13 @@ export function AdminWholesaleOrderModal({
     const clampedQty = Math.max(1, Math.min(maxStock, newQty));
 
     setOrderItems(prev => prev.map((it, idx) => 
-      idx === index ? { ...it, quantity: clampedQty } : it
+      idx === index
+        ? {
+            ...it,
+            quantity: clampedQty,
+            ...(isWholesalerMode ? { unitPrice: getWholesalePrice(it.product, clampedQty) } : {})
+          }
+        : it
     ));
   };
 
@@ -338,6 +361,10 @@ export function AdminWholesaleOrderModal({
         setErrorMessage('Delivery recipient phone is required.');
         return;
       }
+      if (isWholesalerMode && !deliveryAddress.trim()) {
+        setErrorMessage('Complete shipping address is required for COD delivery.');
+        return;
+      }
     }
 
     setErrorMessage(null);
@@ -348,6 +375,55 @@ export function AdminWholesaleOrderModal({
       const explicitCodVal = activeCodPriceRaw.trim() !== '' && !isNaN(Number(activeCodPriceRaw))
         ? Math.max(0, Number(activeCodPriceRaw))
         : undefined;
+
+      if (isWholesalerMode) {
+        const currentUserId = auth.currentUser?.uid || selectedCustomer.userId || selectedCustomer.id;
+        const order = await wholesaleOrderService.createWholesaleOrder({
+          userId: currentUserId,
+          customer: {
+            wholesaleCustomerId: selectedCustomer.id,
+            userId: currentUserId,
+            customerName: selectedCustomer.name,
+            businessName: selectedCustomer.businessName || selectedCustomer.pageName || '',
+            pageName: selectedCustomer.pageName || '',
+            contactNumber: selectedCustomer.phone || ''
+          },
+          items: orderItems.map(it => ({
+            productId: it.productId,
+            quantity: it.quantity,
+            customCodPrice: it.customCodPrice ?? it.unitPrice,
+            barcode: it.product.barcode || ''
+          })),
+          checkoutInfo: isParcelMode
+            ? {
+                checkoutType: 'PARCEL' as const,
+                parcelId: parcelId.trim(),
+                velouriaId: velouriaId.trim(),
+                deliveryName: parcelCustomerName.trim(),
+                courier: parcelCourier,
+                codPrice: explicitCodVal !== undefined ? explicitCodVal : itemsSubtotal,
+                orderNote: effectiveNote
+              }
+            : {
+                checkoutType: 'COD' as const,
+                deliveryName: deliveryName.trim(),
+                deliveryPhone: deliveryPhone.trim(),
+                deliveryAddress: deliveryAddress.trim(),
+                courier,
+                codPrice: explicitCodVal !== undefined ? explicitCodVal : itemsSubtotal,
+                orderNote: effectiveNote
+              },
+          deliveryCharge: 0,
+          notes: effectiveNote,
+          orderSource: 'wholesale_profile'
+        });
+
+        setCreatedOrder(order);
+        if (onOrderCreated) {
+          onOrderCreated(order);
+        }
+        return;
+      }
 
       const params = {
         customerId: selectedCustomer.id,
@@ -434,10 +510,12 @@ export function AdminWholesaleOrderModal({
             </div>
             <div>
               <h2 className="text-xl font-bold text-slate-900">
-                Create Wholesale Order
+                {isWholesalerMode ? 'Place Wholesale Order' : 'Create Wholesale Order'}
               </h2>
               <p className="text-xs text-slate-500 font-medium">
-                Direct manual order entry with live inventory decrement & ledger sync
+                {isWholesalerMode
+                  ? 'Submit a direct wholesale order for warehouse verification and fulfillment'
+                  : 'Direct manual order entry with live inventory decrement & ledger sync'}
               </p>
             </div>
           </div>
@@ -457,9 +535,19 @@ export function AdminWholesaleOrderModal({
             </div>
 
             <div>
-              <h3 className="text-2xl font-black text-slate-900">Order Placed Successfully!</h3>
+              <h3 className="text-2xl font-black text-slate-900">
+                {isWholesalerMode ? 'Wholesale Order Submitted!' : 'Order Placed Successfully!'}
+              </h3>
               <p className="text-slate-500 mt-1 font-medium">
-                Wholesale order <span className="font-mono font-bold text-slate-800">#{createdOrder.orderNumber}</span> has been confirmed and ledger synced.
+                {isWholesalerMode ? (
+                  <>
+                    Wholesale order <span className="font-mono font-bold text-slate-800">#{createdOrder.orderNumber}</span> has been submitted and is pending admin confirmation.
+                  </>
+                ) : (
+                  <>
+                    Wholesale order <span className="font-mono font-bold text-slate-800">#{createdOrder.orderNumber}</span> has been confirmed and ledger synced.
+                  </>
+                )}
               </p>
             </div>
 
@@ -576,9 +664,9 @@ export function AdminWholesaleOrderModal({
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  1. Target Wholesaler
+                  1. {isWholesalerMode ? 'Wholesale Partner Account' : 'Target Wholesaler'}
                 </h3>
-                {selectedCustomer && (
+                {selectedCustomer && !isWholesalerMode && (
                   <button
                     type="button"
                     onClick={() => setSelectedCustomer(null)}
@@ -841,13 +929,19 @@ export function AdminWholesaleOrderModal({
                               </div>
                             </td>
                             <td className="p-3 text-right">
-                              <input
-                                type="number"
-                                value={item.unitPrice}
-                                min="0"
-                                onChange={(e) => handlePriceChange(index, Number(e.target.value))}
-                                className="w-24 py-1 px-2 text-right font-mono font-bold text-xs bg-slate-50 border border-slate-300 rounded focus:bg-white focus:border-indigo-600 tabular-nums"
-                              />
+                              {isWholesalerMode ? (
+                                <span className="font-mono font-bold text-xs text-slate-800 tabular-nums">
+                                  ৳{item.unitPrice.toLocaleString()}
+                                </span>
+                              ) : (
+                                <input
+                                  type="number"
+                                  value={item.unitPrice}
+                                  min="0"
+                                  onChange={(e) => handlePriceChange(index, Number(e.target.value))}
+                                  className="w-24 py-1 px-2 text-right font-mono font-bold text-xs bg-slate-50 border border-slate-300 rounded focus:bg-white focus:border-indigo-600 tabular-nums"
+                                />
+                              )}
                             </td>
                             <td className="p-3 text-right font-mono font-bold text-slate-900 text-xs tabular-nums">
                               ৳{lineTotal.toLocaleString()}
@@ -1001,7 +1095,7 @@ export function AdminWholesaleOrderModal({
 
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Complete Shipping Address
+                        Complete Shipping Address {isWholesalerMode && <span className="text-rose-500">*</span>}
                       </label>
                       <textarea
                         rows={2}
@@ -1169,9 +1263,51 @@ export function AdminWholesaleOrderModal({
               {/* Right Column: Pricing & Payment Breakdown */}
               <div className="space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  4. Payment & Financial Settlement
+                  {isWholesalerMode ? '4. Wholesale Order Summary' : '4. Payment & Financial Settlement'}
                 </h3>
 
+                {isWholesalerMode ? (
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3 text-xs">
+                    <div className="space-y-2">
+                      <div className="flex justify-between text-slate-600">
+                        <span>Total Items / Units:</span>
+                        <span className="font-mono font-bold text-slate-900">
+                          {orderItems.length} items ({totalUnits} units)
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-slate-600">
+                        <span>Wholesale Cost:</span>
+                        <span className="font-mono font-bold text-slate-900 tabular-nums">
+                          ৳{itemsSubtotal.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-slate-600">
+                        <span>Customer COD Value:</span>
+                        <span className="font-mono font-bold text-[#E91E8C] tabular-nums">
+                          ৳{(parsedCodPrice > 0 ? parsedCodPrice : itemsSubtotal).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between pt-2 border-t border-slate-200 text-sm font-black">
+                        <span className="text-slate-900">Estimated Margin:</span>
+                        <span className={`font-mono tabular-nums ${
+                          (parsedCodPrice > 0 ? estimatedWholesalerMargin : 0) >= 0
+                            ? 'text-emerald-600'
+                            : 'text-rose-600'
+                        }`}>
+                          {(parsedCodPrice > 0 ? estimatedWholesalerMargin : 0) >= 0 ? '+' : '-'}৳
+                          {Math.abs(parsedCodPrice > 0 ? estimatedWholesalerMargin : 0).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2 text-amber-900">
+                      <Info size={15} className="shrink-0 text-amber-600 mt-0.5" />
+                      <span className="leading-relaxed">
+                        Orders placed from your Wholesale Profile are submitted with <strong>Pending</strong> status. Our warehouse team will verify stock, confirm the order, and update your ledger.
+                      </span>
+                    </div>
+                  </div>
+                ) : (
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
                   
                   {/* Financial inputs */}
@@ -1302,6 +1438,7 @@ export function AdminWholesaleOrderModal({
                   </div>
 
                 </div>
+                )}
               </div>
 
             </div>
@@ -1339,7 +1476,7 @@ export function AdminWholesaleOrderModal({
                 ) : (
                   <>
                     <Receipt size={16} />
-                    Confirm & Create Order
+                    {isWholesalerMode ? 'Submit Wholesale Order' : 'Confirm & Create Order'}
                   </>
                 )}
               </button>

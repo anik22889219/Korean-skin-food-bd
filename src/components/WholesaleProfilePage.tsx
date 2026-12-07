@@ -2216,6 +2216,7 @@ export const WholesaleProfilePage: React.FC = () => {
       {isQuickOrderOpen && user && (
         <AdminWholesaleOrderModal
           isOpen={isQuickOrderOpen}
+          mode="wholesaler"
           initialCustomer={wholesaleData || {
             id: user.uid,
             userId: user.uid,
