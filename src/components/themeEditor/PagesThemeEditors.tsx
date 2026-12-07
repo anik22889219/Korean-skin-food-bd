@@ -1066,10 +1066,11 @@ export const PagesThemeEditors: React.FC<PagesThemeEditorsProps> = ({
             </SectionBlock>
 
             <SectionBlock title="Add-to-Cart & Order CTA Labels">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <FieldInput label="Retail Basket Button" value={d.addToBasketLabel} onChange={(v) => set({ addToBasketLabel: v })} />
                 <FieldInput label="Wholesale Checkout Button" value={d.wholesaleCtaLabel} onChange={(v) => set({ wholesaleCtaLabel: v })} />
                 <FieldInput label="WhatsApp Order Button" value={d.whatsappCtaLabel} onChange={(v) => set({ whatsappCtaLabel: v })} />
+                <FieldInput label="Facebook Page Message Button" value={d.messengerCtaLabel || 'Message on Facebook Page'} onChange={(v) => set({ messengerCtaLabel: v })} />
               </div>
             </SectionBlock>
 

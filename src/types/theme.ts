@@ -525,6 +525,7 @@ export interface ProductDetailPageThemeSettings {
   addToBasketLabel: string;
   wholesaleCtaLabel: string;
   whatsappCtaLabel: string;
+  messengerCtaLabel?: string;
   showReviewsSection: boolean;
   reviewsHeading: string;
   showRelatedSection: boolean;

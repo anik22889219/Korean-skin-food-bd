@@ -728,6 +728,7 @@ export const DEFAULT_PAGES_THEME: PagesThemeSettings = {
     addToBasketLabel: 'Add to Skincare Basket',
     wholesaleCtaLabel: 'Order Wholesale & Proceed to Checkout',
     whatsappCtaLabel: 'Order via WhatsApp',
+    messengerCtaLabel: 'Message on Facebook Page',
     showReviewsSection: true,
     reviewsHeading: 'Customer Reviews & Photos',
     showRelatedSection: true,

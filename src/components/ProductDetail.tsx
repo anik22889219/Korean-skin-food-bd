@@ -67,6 +67,7 @@ export const ProductDetail: React.FC = () => {
   const [globalTheme, setGlobalTheme] = useState<GlobalThemeSettings>(DEFAULT_GLOBAL_THEME);
   const [pageTheme, setPageTheme] = useState<ProductDetailPageThemeSettings>(DEFAULT_PAGES_THEME.productDetail);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [messengerCopied, setMessengerCopied] = useState(false);
   const [isWishlisted, setIsWishlisted] = useState(false);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
 
@@ -286,15 +287,15 @@ export const ProductDetail: React.FC = () => {
     }
   };
 
-  // Send WhatsApp message template with product details
-  const handleWhatsAppOrder = () => {
-    if (!product) return;
+  // Build shared product order inquiry message for WhatsApp & Facebook Page Messenger
+  const buildDirectOrderSummary = () => {
+    if (!product) return '';
 
-    const unitPrice = isWholesaleUser ? currentWholesalePrice : getRetailPrice(product);
+    const unitPrice = activeUnitPrice;
     const totalAmount = unitPrice * quantity;
-    const pageUrl = window.location.href;
+    const pageUrl = typeof window !== 'undefined' ? window.location.href : '';
 
-    const summaryText = 
+    return (
       `🌸 *Order Inquiry - Korean Skin Food BD* 🌸\n` +
       `--------------------------------------\n` +
       `📦 *Product Name:* ${product.name}\n` +
@@ -304,16 +305,82 @@ export const ProductDetail: React.FC = () => {
       `💳 *Total Estimated:* ৳${totalAmount.toLocaleString()} BDT\n` +
       (isWholesaleUser ? `🏢 *Wholesale Tier:* ${selectedWholesaleTier === '50+' || quantity >= 50 ? 'Bulk 50+ pcs' : 'Wholesale 1-49 pcs'}\n` : '') +
       `📁 *Category:* ${product.category}\n` +
-      `⚡ *Availability:* ${product.stock > 0 ? 'In Stock' : 'Out of Stock'}\n` +
+      `⚡ *Availability:* ${effectiveStock > 0 ? 'In Stock' : 'Out of Stock'}\n` +
       `🔗 *Product Link:* ${pageUrl}\n` +
       `--------------------------------------\n` +
-      `Hello! I would like to order ${quantity} unit(s) of this product.`;
+      `Hello! I would like to order ${quantity} unit(s) of this product.`
+    );
+  };
 
+  // Resolve direct Facebook Page Messenger URL (m.me) with pre-filled message text
+  const facebookMessengerOrderUrl = useMemo(() => {
+    const fallbackMessenger = DEFAULT_GLOBAL_THEME.messengerUrl || 'https://m.me/651561268050601';
+    let baseMessengerUrl = (globalTheme.messengerUrl || '').trim();
+
+    if (!baseMessengerUrl && globalTheme.facebookUrl) {
+      const fbMatch = globalTheme.facebookUrl.trim().match(/facebook\.com\/([^/?#]+)/i);
+      if (fbMatch && fbMatch[1] && fbMatch[1].toLowerCase() !== 'profile.php') {
+        baseMessengerUrl = `https://m.me/${fbMatch[1]}`;
+      }
+    }
+
+    if (!baseMessengerUrl) {
+      baseMessengerUrl = fallbackMessenger;
+    }
+
+    if (!/^https?:\/\//i.test(baseMessengerUrl)) {
+      baseMessengerUrl = `https://${baseMessengerUrl}`;
+    }
+
+    if (!product) return baseMessengerUrl;
+
+    const summaryText = buildDirectOrderSummary();
+    try {
+      const parsed = new URL(baseMessengerUrl);
+      parsed.searchParams.set('text', summaryText);
+      return parsed.toString();
+    } catch {
+      const separator = baseMessengerUrl.includes('?') ? '&' : '?';
+      return `${baseMessengerUrl}${separator}text=${encodeURIComponent(summaryText)}`;
+    }
+  }, [product, quantity, activeUnitPrice, isWholesaleUser, selectedWholesaleTier, effectiveStock, globalTheme.messengerUrl, globalTheme.facebookUrl]);
+
+  // Send WhatsApp message template with product details
+  const handleWhatsAppOrder = () => {
+    if (!product) return;
+
+    const summaryText = buildDirectOrderSummary();
     const encodedSummary = encodeURIComponent(summaryText);
     const targetNumber = formatWhatsAppNumber(whatsappNumber);
     const whatsappUrl = `https://wa.me/${targetNumber}?text=${encodedSummary}`;
 
-    window.open(whatsappUrl, '_blank');
+    window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
+  };
+
+  // Copy order details as backup when opening Facebook Page Messenger direct chat
+  const handleFacebookMessengerClick = async () => {
+    if (!product) return;
+    const summaryText = buildDirectOrderSummary();
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(summaryText);
+      } else {
+        const textArea = document.createElement('textarea');
+        textArea.value = summaryText;
+        textArea.style.position = 'fixed';
+        textArea.style.left = '-999999px';
+        textArea.style.top = '-999999px';
+        document.body.appendChild(textArea);
+        textArea.focus();
+        textArea.select();
+        document.execCommand('copy');
+        textArea.remove();
+      }
+      setMessengerCopied(true);
+      setTimeout(() => setMessengerCopied(false), 4500);
+    } catch {
+      // Clipboard may be blocked; m.me ?text= still carries the pre-filled message
+    }
   };
 
   // Product Reviews State
@@ -1688,15 +1755,53 @@ export const ProductDetail: React.FC = () => {
               </button>
             )}
 
-            {/* Order via WhatsApp CTA */}
-            <button
-              onClick={handleWhatsAppOrder}
-              type="button"
-              className="w-full py-3.5 bg-[#25D366] hover:bg-[#20ba59] active:scale-[0.99] text-white font-extrabold rounded-2xl cursor-pointer transition shadow-md shadow-emerald-100 flex items-center justify-center gap-2.5 text-sm"
-            >
-              <MessageCircle size={19} className="fill-white" />
-              <span>{pageTheme.whatsappCtaLabel} ({quantity} pcs)</span>
-            </button>
+            {/* Direct Messaging CTAs: side-by-side icon-only across all screen sizes */}
+            <div className="grid grid-cols-2 gap-3">
+              {/* Order via WhatsApp CTA */}
+              <button
+                onClick={handleWhatsAppOrder}
+                type="button"
+                id="btn_order_whatsapp"
+                aria-label={`${pageTheme.whatsappCtaLabel} (${quantity} pcs)`}
+                title={`${pageTheme.whatsappCtaLabel} (${quantity} pcs)`}
+                className="w-full py-3.5 bg-[#25D366] hover:bg-[#20ba59] active:scale-[0.99] text-white font-extrabold rounded-2xl cursor-pointer transition shadow-md shadow-emerald-100 flex items-center justify-center"
+              >
+                <svg className="w-6 h-6 fill-current shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946.003-6.556 5.338-11.891 11.893-11.891 3.181.001 6.167 1.24 8.413 3.488 2.245 2.248 3.481 5.236 3.48 8.414-.003 6.557-5.338 11.892-11.893 11.892-1.99-.001-3.951-.5-5.688-1.448l-6.305 1.654zm6.597-3.807c1.676.995 3.276 1.591 5.392 1.592 5.448 0 9.886-4.434 9.889-9.885.002-5.462-4.415-9.89-9.881-9.892-5.452 0-9.887 4.434-9.889 9.884-.001 2.225.651 3.891 1.746 5.634l-.999 3.648 3.742-.981zm11.387-5.464c-.074-.124-.272-.198-.57-.347-.297-.149-1.758-.868-2.031-.967-.272-.099-.47-.149-.669.149-.198.297-.768.967-.941 1.165-.173.198-.347.223-.644.074-.297-.149-1.255-.462-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.297-.347.446-.521.151-.172.2-.296.3-.495.099-.198.05-.372-.025-.521-.075-.148-.669-1.611-.916-2.206-.242-.579-.487-.501-.669-.51l-.57-.01c-.198 0-.52.074-.792.372s-1.04 1.016-1.04 2.479 1.065 2.876 1.213 3.074c.149.198 2.095 3.2 5.076 4.487.709.306 1.263.489 1.694.626.712.226 1.36.194 1.872.118.571-.085 1.758-.719 2.006-1.413.248-.695.248-1.29.173-1.414z" />
+                </svg>
+              </button>
+
+              {/* Direct Message on Facebook Page (Messenger) CTA */}
+              <a
+                id="btn_order_facebook_messenger"
+                href={facebookMessengerOrderUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={handleFacebookMessengerClick}
+                aria-label={language === 'bn'
+                  ? `ফেসবুক পেজে মেসেজ দিন (${quantity} পিস)`
+                  : `${pageTheme.messengerCtaLabel || 'Message on Facebook Page'} (${quantity} pcs)`}
+                title={language === 'bn'
+                  ? `ফেসবুক পেজে মেসেজ দিন (${quantity} পিস)`
+                  : `${pageTheme.messengerCtaLabel || 'Message on Facebook Page'} (${quantity} pcs)`}
+                className="w-full py-3.5 bg-gradient-to-r from-[#0084FF] to-[#1877F2] hover:from-[#0073e6] hover:to-[#1466d8] active:scale-[0.99] text-white font-extrabold rounded-2xl cursor-pointer transition shadow-md shadow-blue-100 flex items-center justify-center"
+              >
+                <svg className="w-6 h-6 fill-current shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 0C5.373 0 0 4.974 0 11.111c0 3.498 1.744 6.614 4.469 8.654V24l4.088-2.242c1.077.299 2.222.464 3.443.464 6.627 0 12-4.975 12-11.111C24 4.974 18.627 0 12 0zm1.191 14.963l-3.055-3.26-5.963 3.26 6.559-6.963 3.13 3.259 5.889-3.259-6.56 6.963z" />
+                </svg>
+              </a>
+            </div>
+
+            {messengerCopied && (
+              <p className="text-[11px] font-bold text-[#0084FF] bg-blue-50/80 border border-blue-100 rounded-xl px-3 py-2 flex items-center justify-center gap-1.5 text-center">
+                <Check size={13} className="shrink-0" />
+                <span>
+                  {language === 'bn'
+                    ? 'অর্ডার ডিটেইলস কপি হয়েছে — মেসেঞ্জারে অটো না বসলে পেস্ট করে পাঠান।'
+                    : 'Order details copied — paste in Messenger if not pre-filled automatically.'}
+                </span>
+              </p>
+            )}
           </div>
 
           {/* Social Media Sharing & Brand Logo Section (Mobile Only: Below Order Buttons) */}

@@ -1380,7 +1380,7 @@ export const AdminThemeEditor: React.FC = () => {
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">Facebook Page URL</label>
                     <input
@@ -1388,6 +1388,16 @@ export const AdminThemeEditor: React.FC = () => {
                       value={globalTheme.facebookUrl}
                       onChange={(e) => setGlobalTheme({ ...globalTheme, facebookUrl: e.target.value })}
                       className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-[#E91E8C] outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Facebook Messenger Direct URL (m.me)</label>
+                    <input
+                      type="text"
+                      value={globalTheme.messengerUrl || ''}
+                      onChange={(e) => setGlobalTheme({ ...globalTheme, messengerUrl: e.target.value })}
+                      placeholder="https://m.me/651561268050601"
+                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-medium focus:ring-2 focus:ring-[#E91E8C] outline-none"
                     />
                   </div>
                   <div>
