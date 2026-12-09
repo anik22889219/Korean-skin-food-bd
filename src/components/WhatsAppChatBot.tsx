@@ -1,14 +1,28 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { MessageCircle, Send, Mic, X, Check, CheckCheck, Phone, Info } from 'lucide-react';
-import { ChatMessage, OrderState, sendChatbotMessage, saveLeadToFirestore, fetchSiteSettings } from '../services/chatbotService';
+import {
+  ChatMessage,
+  OrderState,
+  sendChatbotMessage,
+  saveLeadToFirestore,
+  fetchSiteSettings,
+  calculateChatbotDeliveryCharge
+} from '../services/chatbotService';
+
+const QUICK_REPLIES = [
+  'তৈলাক্ত ও ব্রণ ত্বক',
+  'শুষ্ক ও গ্লো স্কিন',
+  'সেরা সানস্ক্রিন',
+  'ডেলিভারি চার্জ কত?'
+];
 
 export function WhatsAppChatBot() {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
-  const [whatsappNumber, setWhatsappNumber] = useState('8801712345678');
+  const [whatsappNumber, setWhatsappNumber] = useState('8801755837545');
   const [orderState, setOrderState] = useState<OrderState>({
     products: [],
     phone: '',
@@ -61,11 +75,10 @@ export function WhatsAppChatBot() {
     return `${hours}:${minutesStr} ${ampm}`;
   }
 
-  const handleSend = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!inputText.trim() || isTyping) return;
+  const submitMessageText = async (rawText: string) => {
+    const userMsgText = rawText.trim();
+    if (!userMsgText || isTyping) return;
 
-    const userMsgText = inputText.trim();
     setInputText('');
 
     // Add user message to state
@@ -81,12 +94,12 @@ export function WhatsAppChatBot() {
     setIsTyping(true);
 
     try {
-      // Call our API endpoint via the service
-      const response = await sendChatbotMessage(updatedMessages);
-      
+      // Call API endpoint or live Firestore client assistant via the service
+      const response = await sendChatbotMessage(updatedMessages, orderState);
+
       // Update the bot's typing and messages state
       setIsTyping(false);
-      
+
       const botMessage: ChatMessage = {
         id: 'bot-' + Date.now(),
         text: response.reply,
@@ -98,7 +111,7 @@ export function WhatsAppChatBot() {
 
       if (response.orderState) {
         setOrderState(response.orderState);
-        
+
         // If order gets confirmed, save the lead to Firestore automatically in the background
         if (response.orderState.isConfirmed && !hasLeadBeenSaved) {
           try {
@@ -124,21 +137,32 @@ export function WhatsAppChatBot() {
     }
   };
 
+  const handleSend = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    await submitMessageText(inputText);
+  };
+
+  const handleDirectWhatsApp = () => {
+    const greeting = encodeURIComponent("আসসালামু আলাইকুম! আমি Korean Skin Food BD থেকে স্কিনকেয়ার প্রোডাক্ট সম্পর্কে জানতে চাই।");
+    window.open(`https://wa.me/${whatsappNumber}?text=${greeting}`, '_blank', 'noopener,noreferrer');
+  };
+
   const handleWhatsAppRedirect = async () => {
     // 1. Build a beautifully formatted order summary message
     const itemsText = orderState.products
       .map(p => `• ${p.name} × ${p.quantity} (৳${p.price})`)
       .join('\n');
-    
+
     const subtotal = orderState.products.reduce((sum, p) => sum + (p.price * p.quantity), 0);
-    const deliveryCharge = 80; // standard charge
+    const deliveryCharge = calculateChatbotDeliveryCharge(subtotal);
     const totalAmount = subtotal + deliveryCharge;
+    const deliveryLabel = deliveryCharge === 0 ? 'FREE' : `৳${deliveryCharge}`;
 
     const summaryText = `🌸 *Korean Skin Food BD - Order Summary* 🌸\n` +
       `--------------------------------------\n` +
       `*Items Ordered:*\n${itemsText}\n\n` +
       `*Subtotal:* ৳${subtotal}\n` +
-      `*Delivery Charge:* ৳${deliveryCharge}\n` +
+      `*Delivery Charge:* ${deliveryLabel}\n` +
       `*Grand Total:* ৳${totalAmount}\n` +
       `--------------------------------------\n` +
       `*Customer Phone:* ${orderState.phone}\n` +
@@ -150,7 +174,7 @@ export function WhatsAppChatBot() {
     const whatsappUrl = `https://wa.me/${whatsappNumber}?text=${encodedSummary}`;
 
     // 2. Open wa.me in a new tab
-    window.open(whatsappUrl, '_blank');
+    window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
 
     // 3. Double-check that lead is saved in Firestore if not already
     if (!hasLeadBeenSaved) {
@@ -217,13 +241,27 @@ export function WhatsAppChatBot() {
                 </div>
               </div>
               
-              <button
-                id="whatsapp-chat-close-btn"
-                onClick={() => setIsOpen(false)}
-                className="text-white/80 hover:text-white hover:bg-white/10 p-1.5 rounded-full transition cursor-pointer"
-              >
-                <X size={18} />
-              </button>
+              <div className="flex items-center space-x-1">
+                <button
+                  id="whatsapp-chat-direct-btn"
+                  type="button"
+                  onClick={handleDirectWhatsApp}
+                  title="Chat directly on WhatsApp"
+                  aria-label="Chat directly on WhatsApp"
+                  className="text-white/85 hover:text-white hover:bg-white/10 p-1.5 rounded-full transition cursor-pointer"
+                >
+                  <Phone size={16} />
+                </button>
+                <button
+                  id="whatsapp-chat-close-btn"
+                  type="button"
+                  onClick={() => setIsOpen(false)}
+                  aria-label="Close chat"
+                  className="text-white/80 hover:text-white hover:bg-white/10 p-1.5 rounded-full transition cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
             </div>
 
             {/* Chat Messages Log Panel */}
@@ -287,6 +325,22 @@ export function WhatsAppChatBot() {
                 );
               })}
 
+              {/* Quick-reply suggestion chips on initial open */}
+              {messages.length === 1 && !isTyping && (
+                <div className="flex flex-wrap gap-1.5 pl-7 pt-1">
+                  {QUICK_REPLIES.map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => submitMessageText(chip)}
+                      className="text-[11px] font-medium bg-white hover:bg-emerald-50 text-[#075E54] border border-emerald-700/20 px-2.5 py-1 rounded-full shadow-xs transition cursor-pointer"
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {/* Bot typing dot bubble */}
               {isTyping && (
                 <div className="flex justify-start items-end space-x-1.5">
@@ -333,10 +387,16 @@ export function WhatsAppChatBot() {
                           <span className="font-bold">৳{p.price * p.quantity}</span>
                         </p>
                       ))}
-                      <p className="pt-1 flex justify-between font-black text-emerald-950 text-[11px]">
-                        <span>Grand Total (with Delivery):</span>
-                        <span>৳{orderState.products.reduce((sum, p) => sum + (p.price * p.quantity), 0) + 80}</span>
-                      </p>
+                      {(() => {
+                        const sub = orderState.products.reduce((sum, p) => sum + (p.price * p.quantity), 0);
+                        const del = calculateChatbotDeliveryCharge(sub);
+                        return (
+                          <p className="pt-1 flex justify-between font-black text-emerald-950 text-[11px]">
+                            <span>Grand Total ({del === 0 ? 'Free Delivery' : `incl. ৳${del} Delivery`}):</span>
+                            <span>৳{sub + del}</span>
+                          </p>
+                        );
+                      })()}
                     </div>
                   </div>
 
