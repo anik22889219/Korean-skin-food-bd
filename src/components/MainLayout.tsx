@@ -15,7 +15,6 @@ import { motion, AnimatePresence } from 'motion/react';
 
 import { WhatsAppChatBot } from './WhatsAppChatBot';
 import { Footer } from './Footer';
-import { ImageSearchModal } from './ImageSearchModal';
 import { HeaderSearch } from './HeaderSearch';
 import { themeService, DEFAULT_GLOBAL_THEME } from '../services/themeService';
 import { productService } from '../services/productService';
@@ -45,7 +44,6 @@ export const MainLayout: React.FC = () => {
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [announcementIndex, setAnnouncementIndex] = useState(0);
   const [globalTheme, setGlobalTheme] = useState<GlobalThemeSettings>(DEFAULT_GLOBAL_THEME);
-  const [isImageSearchOpen, setIsImageSearchOpen] = useState(false);
   const [allProducts, setAllProducts] = useState<Product[]>([]);
   const [seoPages, setSeoPages] = useState<PageSeoConfig[]>(() => pageSeoService.getAll());
 
@@ -246,13 +244,12 @@ export const MainLayout: React.FC = () => {
           )}
         </Link>
 
-        {/* Right Section: Header Live Text + Image Search, Language Switcher, Cart Trigger, Login */}
+        {/* Right Section: Header Live Text Search, Language Switcher, Cart Trigger, Login */}
         <div className="flex items-center gap-1 sm:gap-2.5">
           {/* Desktop Search Bar */}
           <div className="hidden md:block w-56 lg:w-72">
             <HeaderSearch
               products={allProducts}
-              onOpenImageSearch={() => setIsImageSearchOpen(true)}
               onAddToCart={(product) => {
                 if (isWholesaleUser) {
                   navigate(getProductPath(product));
@@ -430,20 +427,21 @@ export const MainLayout: React.FC = () => {
       <AnimatePresence>
         {mobileSearchOpen && (
           <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            className="md:hidden bg-white border-b border-pink-100 p-3 shadow-sm z-25 overflow-hidden"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            className="md:hidden bg-white border-b border-pink-100 p-3 shadow-sm z-30 overflow-visible"
           >
             <HeaderSearch
               products={allProducts}
-              onOpenImageSearch={() => {
-                setMobileSearchOpen(false);
-                setIsImageSearchOpen(true);
-              }}
+              onSelectComplete={() => setMobileSearchOpen(false)}
               onAddToCart={(product) => {
-                addToCart(product);
-                setIsCartOpen(true);
+                if (isWholesaleUser) {
+                  navigate(getProductPath(product));
+                } else {
+                  addToCart(product);
+                  setIsCartOpen(true);
+                }
                 setMobileSearchOpen(false);
               }}
             />
@@ -892,24 +890,6 @@ export const MainLayout: React.FC = () => {
           </Link>
         )}
       </div>
-
-      {/* Image Search Modal */}
-      <ImageSearchModal
-        isOpen={isImageSearchOpen}
-        onClose={() => setIsImageSearchOpen(false)}
-        catalog={allProducts}
-        onAddToCart={(product) => {
-          if (isWholesaleUser) {
-            navigate(getProductPath(product));
-          } else {
-            addToCart(product);
-            setIsCartOpen(true);
-          }
-        }}
-        onSelectProduct={(product) => {
-          navigate(`/shop`);
-        }}
-      />
 
     </div>
   );

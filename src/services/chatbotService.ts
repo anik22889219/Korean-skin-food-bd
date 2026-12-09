@@ -20,34 +20,81 @@ export interface OrderState {
  * Sends conversation messages to the server chatbot API
  */
 export async function sendChatbotMessage(messages: ChatMessage[]): Promise<{ reply: string; orderState: OrderState }> {
+  const emptyOrderState: OrderState = {
+    products: [],
+    phone: "",
+    address: "",
+    isConfirmed: false
+  };
+
   try {
-    const response = await fetch("/api/chatbot", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messages: messages.map(m => ({
-          sender: m.sender,
-          text: m.text
-        }))
-      })
+    const payload = JSON.stringify({
+      messages: messages.map(m => ({
+        sender: m.sender,
+        text: m.text
+      }))
     });
 
-    if (!response.ok) {
-      throw new Error(`Chatbot API response failed with status ${response.status}`);
+    const executeRequest = () =>
+      fetch("/api/chatbot", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: payload
+      });
+
+    let response = await executeRequest();
+    let contentType = response.headers.get("content-type") || "";
+
+    // Retry once if a transient HTML page (e.g., server restart or proxy refresh) was returned
+    if (!contentType.includes("application/json")) {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      response = await executeRequest();
+      contentType = response.headers.get("content-type") || "";
     }
 
-    return await response.json();
+    if (!contentType.includes("application/json")) {
+      console.warn(`[ChatbotService] Non-JSON response (${response.status}) from /api/chatbot`);
+      return {
+        reply: "এই মুহূর্তে অ্যাসিস্ট্যান্ট সার্ভিসটি সাময়িকভাবে পাওয়া যাচ্ছে না। অনুগ্রহ করে পেজটি রিফ্রেশ করে আবার চেষ্টা করুন বা সরাসরি আমাদের হোয়াটসঅ্যাপে নক করুন! 🌸",
+        orderState: emptyOrderState
+      };
+    }
+
+    const data = await response.json();
+
+    if (!response.ok || data?.error) {
+      console.warn("[ChatbotService] Chatbot API notice:", data?.error || response.status);
+      return {
+        reply: data?.error || "আমি দুঃখিত, এই মুহূর্তে উত্তর দিতে একটু সমস্যা হচ্ছে। অনুগ্রহ করে একটু পর আবার চেষ্টা করুন বা সরাসরি আমাদের হোয়াটসঅ্যাপে নক করুন! 🌸",
+        orderState: emptyOrderState
+      };
+    }
+
+    if (typeof data?.reply !== "string" || !data.reply.trim()) {
+      return {
+        reply: "আমি দুঃখিত, বার্তাটি সঠিকভাবে প্রসেস করা যায়নি। অনুগ্রহ করে আবার লিখুন! 🌸",
+        orderState: emptyOrderState
+      };
+    }
+
+    return {
+      reply: data.reply,
+      orderState: {
+        products: Array.isArray(data?.orderState?.products) ? data.orderState.products : [],
+        phone: typeof data?.orderState?.phone === "string" ? data.orderState.phone : "",
+        address: typeof data?.orderState?.address === "string" ? data.orderState.address : "",
+        isConfirmed: Boolean(data?.orderState?.isConfirmed)
+      }
+    };
   } catch (error) {
-    console.error("Error calling sendChatbotMessage:", error);
-    // Graceful error fallback
+    console.warn("[ChatbotService] Request failed:", error instanceof Error ? error.message : error);
     return {
       reply: "আমি দুঃখিত, আমার সিস্টেমে কিছু সমস্যা হচ্ছে। অনুগ্রহ করে একটু পর আবার চেষ্টা করুন বা সরাসরি আমাদের হোয়াটসঅ্যাপে নক করুন! 🌸",
-      orderState: {
-        products: [],
-        phone: "",
-        address: "",
-        isConfirmed: false
-      }
+      orderState: emptyOrderState
     };
   }
 }

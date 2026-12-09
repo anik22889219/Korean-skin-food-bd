@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Search, X, Camera, ShoppingBag, Eye, Sparkles, ChevronRight, Tag } from 'lucide-react';
+import { Search, X, ShoppingBag, ChevronRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { Product } from '../types';
 import { analytics } from '../services/analyticsService';
@@ -8,15 +8,15 @@ import { getProductPath } from '../utils/productSlug';
 
 interface HeaderSearchProps {
   products: Product[];
-  onOpenImageSearch: () => void;
   onAddToCart?: (product: Product) => void;
+  onSelectComplete?: () => void;
   className?: string;
 }
 
 export const HeaderSearch: React.FC<HeaderSearchProps> = ({
   products,
-  onOpenImageSearch,
   onAddToCart,
+  onSelectComplete,
   className = ''
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -36,21 +36,50 @@ export const HeaderSearch: React.FC<HeaderSearchProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Filter matching products
+  // Filter and rank ALL matching products immediately from the first character typed
   const matchingProducts = React.useMemo(() => {
     const query = searchTerm.trim().toLowerCase();
     if (!query) return [];
 
-    return products.filter(p => {
-      const nameMatch = p.name.toLowerCase().includes(query);
-      const nameBNMatch = p.nameBN ? p.nameBN.toLowerCase().includes(query) : false;
-      const brandMatch = p.brand.toLowerCase().includes(query);
-      const catMatch = p.category.toLowerCase().includes(query);
-      const barcodeMatch = p.barcode ? p.barcode.toLowerCase().includes(query) : false;
-      const descMatch = p.description ? p.description.toLowerCase().includes(query) : false;
+    const scored: Array<{ product: Product; rank: number }> = [];
 
-      return nameMatch || nameBNMatch || brandMatch || catMatch || barcodeMatch || descMatch;
-    }).slice(0, 8); // Top 8 results
+    for (const p of products) {
+      const name = (p.name || '').toLowerCase();
+      const nameBN = (p.nameBN || '').toLowerCase();
+      const brand = (p.brand || '').toLowerCase();
+      const category = (p.category || '').toLowerCase();
+      const barcode = (p.barcode || '').toLowerCase();
+
+      let rank = -1;
+
+      if (name.startsWith(query) || nameBN.startsWith(query)) {
+        rank = 0;
+      } else if (
+        name.split(/[\s\-_/()]+/).some((word) => word.startsWith(query)) ||
+        nameBN.split(/[\s\-_/()]+/).some((word) => word.startsWith(query))
+      ) {
+        rank = 1;
+      } else if (name.includes(query) || nameBN.includes(query)) {
+        rank = 2;
+      } else if (brand.startsWith(query)) {
+        rank = 3;
+      } else if (brand.includes(query)) {
+        rank = 4;
+      } else if (category.includes(query) || barcode.includes(query)) {
+        rank = 5;
+      }
+
+      if (rank !== -1) {
+        scored.push({ product: p, rank });
+      }
+    }
+
+    scored.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      return (a.product.name || '').localeCompare(b.product.name || '');
+    });
+
+    return scored.map((entry) => entry.product);
   }, [products, searchTerm]);
 
   const handleSelectProduct = (product: Product) => {
@@ -59,6 +88,7 @@ export const HeaderSearch: React.FC<HeaderSearchProps> = ({
     }
     setIsOpen(false);
     setSearchTerm('');
+    onSelectComplete?.();
     navigate(getProductPath(product));
   };
 
@@ -70,7 +100,7 @@ export const HeaderSearch: React.FC<HeaderSearchProps> = ({
 
   return (
     <div ref={dropdownRef} className={`relative w-full max-w-md ${className}`}>
-      {/* Search Input Box */}
+      {/* Text-Only Search Input Box */}
       <div className="relative flex items-center">
         <Search className="absolute left-3.5 text-rose-400 w-4 h-4 pointer-events-none" />
         <input
@@ -78,55 +108,57 @@ export const HeaderSearch: React.FC<HeaderSearchProps> = ({
           type="text"
           value={searchTerm}
           onChange={(e) => {
-            setSearchTerm(e.target.value);
-            setIsOpen(true);
+            const val = e.target.value;
+            setSearchTerm(val);
+            setIsOpen(val.trim().length > 0);
           }}
           onFocus={() => {
-            if (searchTerm.trim()) setIsOpen(true);
+            if (searchTerm.trim().length > 0) setIsOpen(true);
           }}
-          placeholder="Search products, brands, ingredients, barcode..."
-          className="w-full bg-slate-50 hover:bg-rose-50/20 focus:bg-white border border-rose-100 hover:border-rose-300 focus:border-rose-500 rounded-xl pl-9 pr-20 py-2 text-xs font-medium text-slate-800 placeholder-slate-400 outline-none transition-all shadow-2xs focus:shadow-md"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setIsOpen(false);
+            } else if (e.key === 'Enter' && searchTerm.trim()) {
+              analytics.trackSearch(searchTerm.trim());
+              setIsOpen(false);
+              onSelectComplete?.();
+              navigate(`/shop?search=${encodeURIComponent(searchTerm.trim())}`);
+            }
+          }}
+          placeholder="Search products, brands, barcode..."
+          className="w-full bg-slate-50 hover:bg-rose-50/20 focus:bg-white border border-rose-100 hover:border-rose-300 focus:border-rose-500 rounded-xl pl-9 pr-9 py-2 text-xs font-medium text-slate-800 placeholder-slate-400 outline-none transition-all shadow-2xs focus:shadow-md"
         />
 
-        {/* Action Controls: Clear button + Camera/Image Search Button */}
-        <div className="absolute right-1.5 flex items-center gap-1">
-          {searchTerm && (
+        {/* Clear Button */}
+        {searchTerm && (
+          <div className="absolute right-2 flex items-center">
             <button
               type="button"
               onClick={handleClear}
-              className="p-1 text-slate-400 hover:text-slate-600 rounded-md transition-colors"
+              className="p-1 text-slate-400 hover:text-slate-600 rounded-md transition-colors cursor-pointer"
               title="Clear search"
+              aria-label="Clear search"
             >
               <X className="w-3.5 h-3.5" />
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onOpenImageSearch}
-            className="flex items-center gap-1 px-2 py-1 bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white rounded-lg text-[11px] font-bold transition-all shadow-2xs active:scale-95 cursor-pointer"
-            title="Search Products by Image / Photo"
-          >
-            <Camera className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Photo</span>
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
-      {/* Live Dropdown Selector Overlay */}
+      {/* Live Dropdown Selector Overlay — Shows ALL Matching Products */}
       {isOpen && searchTerm.trim() !== '' && (
-        <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-2xl shadow-xl border border-rose-100 overflow-hidden z-50 animate-fadeIn">
+        <div className="absolute top-full left-0 md:left-auto right-0 md:min-w-[360px] lg:min-w-[400px] mt-2 bg-white rounded-2xl shadow-xl border border-rose-100 overflow-hidden z-50 animate-fadeIn">
           {/* Dropdown Header */}
           <div className="px-4 py-2 bg-rose-50/60 border-b border-rose-100 flex items-center justify-between text-xs text-slate-600">
             <span className="font-semibold text-rose-700 flex items-center gap-1">
-              <Search className="w-3.5 h-3.5" /> Search Results ({matchingProducts.length})
+              <Search className="w-3.5 h-3.5" /> Matching Products ({matchingProducts.length})
             </span>
-            <span className="text-[10px] text-slate-400 font-medium">Type or Click to select</span>
+            <span className="text-[10px] text-slate-400 font-medium">Click to view</span>
           </div>
 
           {/* Result List */}
           {matchingProducts.length > 0 ? (
-            <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+            <div className="max-h-[65vh] sm:max-h-96 overflow-y-auto divide-y divide-slate-100">
               {matchingProducts.map((product) => (
                 <div
                   key={product.id}
@@ -143,7 +175,7 @@ export const HeaderSearch: React.FC<HeaderSearchProps> = ({
                       <span className="text-[10px] font-bold text-rose-600 uppercase tracking-wider bg-rose-50 px-1.5 py-0.2 rounded border border-rose-100">
                         {product.brand}
                       </span>
-                      <span className="text-[10px] text-slate-400">
+                      <span className="text-[10px] text-slate-400 truncate">
                         • {product.category}
                       </span>
                     </div>
@@ -181,8 +213,9 @@ export const HeaderSearch: React.FC<HeaderSearchProps> = ({
                           onAddToCart(product);
                           setIsOpen(false);
                           setSearchTerm('');
+                          onSelectComplete?.();
                         }}
-                        className="p-1.5 bg-rose-500 hover:bg-rose-600 text-white rounded-lg transition-colors shadow-2xs"
+                        className="p-1.5 bg-rose-500 hover:bg-rose-600 text-white rounded-lg transition-colors shadow-2xs cursor-pointer"
                         title="Add to Cart"
                       >
                         <ShoppingBag className="w-3.5 h-3.5" />
@@ -195,21 +228,11 @@ export const HeaderSearch: React.FC<HeaderSearchProps> = ({
             </div>
           ) : (
             /* Empty State */
-            <div className="p-6 text-center space-y-3">
+            <div className="p-6 text-center space-y-1.5">
               <p className="text-xs font-semibold text-slate-700">No products matched "{searchTerm}"</p>
               <p className="text-[11px] text-slate-500">
-                Try searching by brand name (COSRX, Anua), category, or scan using Photo Search.
+                Try searching by product name, brand (COSRX, Anua), category, or barcode.
               </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsOpen(false);
-                  onOpenImageSearch();
-                }}
-                className="px-3.5 py-1.5 bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold rounded-xl transition-all shadow-xs inline-flex items-center gap-1.5"
-              >
-                <Camera className="w-3.5 h-3.5" /> Try Photo Search
-              </button>
             </div>
           )}
 
@@ -218,11 +241,12 @@ export const HeaderSearch: React.FC<HeaderSearchProps> = ({
             <div
               onClick={() => {
                 setIsOpen(false);
-                navigate(`/shop?search=${encodeURIComponent(searchTerm)}`);
+                onSelectComplete?.();
+                navigate(`/shop?search=${encodeURIComponent(searchTerm.trim())}`);
               }}
               className="p-2 bg-slate-50 hover:bg-rose-50/80 border-t border-slate-100 text-center text-xs text-rose-600 font-bold cursor-pointer transition-colors flex items-center justify-center gap-1"
             >
-              <span>View all store catalog results for "{searchTerm}"</span>
+              <span>View all results for "{searchTerm.trim()}" in Shop</span>
               <ChevronRight className="w-3.5 h-3.5" />
             </div>
           )}

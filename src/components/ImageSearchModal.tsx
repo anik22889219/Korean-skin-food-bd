@@ -139,25 +139,47 @@ export const ImageSearchModal: React.FC<ImageSearchModalProps> = ({
     setError(null);
 
     try {
-      const response = await fetch('/api/gemini/search-by-image', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          imageBase64: selectedImage,
-          mimeType,
-          catalog
-        })
+      const compactCatalog = catalog.map((p) => ({
+        id: p.id,
+        name: p.name,
+        brand: p.brand,
+        category: p.category,
+        barcode: p.barcode || '',
+        description: p.description ? p.description.slice(0, 150) : ''
+      }));
+
+      const payload = JSON.stringify({
+        imageBase64: selectedImage,
+        mimeType,
+        catalog: compactCatalog
       });
 
-      const contentType = response.headers.get('content-type') || '';
+      const executeRequest = () =>
+        fetch('/api/gemini/search-by-image', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json'
+          },
+          body: payload
+        });
+
+      let response = await executeRequest();
+      let contentType = response.headers.get('content-type') || '';
+
+      // Retry once if a transient HTML page (e.g., server restart or proxy refresh) was returned
+      if (!contentType.includes('application/json') && response.status !== 413) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        response = await executeRequest();
+        contentType = response.headers.get('content-type') || '';
+      }
+
       if (!contentType.includes('application/json')) {
-        const text = await response.text();
         if (response.status === 413) {
           throw new Error('Image file size is too large. Please select a smaller photo or crop the item.');
         }
-        throw new Error(`Server returned non-JSON response (${response.status}): ${text.slice(0, 100)}`);
+        throw new Error('Image search service is temporarily unavailable. Please refresh the page and try again.');
       }
 
       const data = await response.json();

@@ -4,7 +4,7 @@ import dotenv from "dotenv";
 import fs from "fs";
 import crypto from "crypto";
 import https from "https";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
 import { createServer as createViteServer } from "vite";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getFirestore, collection, doc, getDoc, setDoc, updateDoc, getDocs, runTransaction, query, where, deleteDoc, orderBy } from "firebase/firestore";
@@ -239,7 +239,7 @@ try {
     const clientOptions = {
       apiKey,
       httpOptions: {
-        timeout: 45000,
+        timeout: 22000,
         headers: {
           'User-Agent': 'aistudio-build',
         }
@@ -281,14 +281,29 @@ async function callGeminiGenerate(params: {
 
   for (let i = 0; i < modelsToTry.length; i++) {
     const model = modelsToTry[i];
-    const maxRetries = 2;
+    const isLastModel = i === modelsToTry.length - 1;
+    const maxRetries = isLastModel ? 2 : 1;
 
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       try {
+        // Tailor thinkingConfig per model tier:
+        // - gemini-4-*: never pass unsupported ThinkingLevel.MINIMAL
+        // - gemini-3.1-flash-lite: omit thinkingConfig so it runs at its ultra-fast default (no thinking overhead)
+        let effectiveConfig = params.config ? { ...params.config } : undefined;
+        if (effectiveConfig?.thinkingConfig) {
+          if (model === "gemini-3.1-flash-lite") {
+            delete effectiveConfig.thinkingConfig;
+          } else if (effectiveConfig.thinkingConfig.thinkingLevel === ThinkingLevel.MINIMAL && model.startsWith("gemini-4-")) {
+            effectiveConfig = {
+              ...effectiveConfig,
+              thinkingConfig: { ...effectiveConfig.thinkingConfig, thinkingLevel: ThinkingLevel.LOW }
+            };
+          }
+        }
         const response = await ai.models.generateContent({
           model,
           contents: normalizedContents,
-          ...(params.config ? { config: params.config } : {})
+          ...(effectiveConfig ? { config: effectiveConfig } : {})
         });
         if (response) {
           return response;
@@ -297,31 +312,31 @@ async function callGeminiGenerate(params: {
         lastError = err;
         const status = err?.status || err?.code || (err?.error && err.error.code);
         const errMsg = err?.message || (typeof err === "string" ? err : JSON.stringify(err || {}));
-        const is504 = status === 504 || errMsg.includes("504") || errMsg.includes("Deadline expired") || errMsg.includes("DEADLINE_EXCEEDED") || errMsg.includes("timeout");
+        const is504 = status === 504 || errMsg.includes("504") || errMsg.includes("Deadline expired") || errMsg.includes("DEADLINE_EXCEEDED") || errMsg.includes("timeout") || errMsg.includes("aborted");
         const isNetworkErr = err?.name === "TypeError" || errMsg.includes("fetch failed") || errMsg.includes("ECONNRESET") || errMsg.includes("ETIMEDOUT");
         const is503 = status === 503 || errMsg.includes("503") || errMsg.includes("UNAVAILABLE") || errMsg.includes("high demand");
         const is429 = status === 429 || errMsg.includes("429") || errMsg.includes("RESOURCE_EXHAUSTED") || errMsg.includes("Quota exceeded");
 
-        // If it's a transient network glitch and we have retries left on the same model, backoff and retry
-        if (isNetworkErr && !is504 && attempt < maxRetries - 1) {
-          const delayMs = (attempt + 1) * 350;
+        // On the final fallback tier, retry once on transient 504/503/network glitches
+        if ((isNetworkErr || is503 || is504) && attempt < maxRetries - 1) {
+          const delayMs = is504 ? 300 : (attempt + 1) * 500;
           await new Promise((resolve) => setTimeout(resolve, delayMs));
           continue;
         }
 
         if (is504) {
-          console.log(`[Gemini API] Note for ${model}: upstream deadline reached (504), switching to next tier...`);
+          console.log(`[Gemini API] Note for ${model}: upstream deadline reached (504), ${isLastModel ? "no more tiers" : "switching to next tier..."}`);
         } else if (is503) {
-          console.log(`[Gemini API] Note: ${model} transient demand spike (503), switching to next tier...`);
+          console.log(`[Gemini API] Note: ${model} transient demand spike (503), ${isLastModel ? "no more tiers" : "switching to next tier..."}`);
         } else if (is429) {
-          console.log(`[Gemini API] Note: ${model} quota reached (429), switching to next tier...`);
+          console.log(`[Gemini API] Note: ${model} quota reached (429), ${isLastModel ? "no more tiers" : "switching to next tier..."}`);
         } else {
-          console.log(`[Gemini API] Note for ${model}: ${errMsg.slice(0, 80)}, switching to next tier...`);
+          console.log(`[Gemini API] Note for ${model}: ${errMsg.slice(0, 80)}, ${isLastModel ? "no more tiers" : "switching to next tier..."}`);
         }
 
-        // Add a slight 200ms pause before attempting next model tier
-        if (i < modelsToTry.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 200));
+        // Brief pause before attempting next model tier
+        if (!isLastModel) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
         }
         break; // Break inner loop to try next model in tier list
       }
@@ -5881,30 +5896,22 @@ Do not write backticks (\`\`\`json) or standard conversational padding around th
 
 // Gemini Product Search by Image Endpoint (Rate-limited Public Storefront Visual Search)
 app.post("/api/gemini/search-by-image", publicFormRateLimiter, async (req, res) => {
-  const { imageBase64, mimeType, catalog } = req.body;
-  if (!imageBase64) {
+  const { imageBase64, mimeType, catalog } = req.body || {};
+  if (!imageBase64 || typeof imageBase64 !== "string") {
     return res.status(400).json({ error: "imageBase64 is required for image search" });
   }
 
-  // Fallback if AI is not available
   if (!ai) {
-    return res.json({
-      success: true,
-      detectedItem: {
-        brand: "Skincare Item",
-        name: "Uploaded Product Photo",
-        category: "Skincare",
-        description: "Visual image received.",
-        skinConcernOrFeature: "General skincare"
-      },
-      matches: [],
-      analysisSummary: "AI service key is currently unconfigured. Please search manually by product name or barcode."
+    return res.status(503).json({
+      error: "AI image search service is not configured yet. Please check your Gemini API key in Settings > Secrets."
     });
   }
 
   try {
-    const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, "");
-    const resolvedMimeType = mimeType || "image/jpeg";
+    const cleanBase64 = imageBase64.replace(/^data:[^;]+;base64,/, "").trim();
+    const resolvedMimeType = typeof mimeType === "string" && mimeType.startsWith("image/")
+      ? mimeType
+      : "image/jpeg";
 
     const imagePart = {
       inlineData: {
@@ -5920,14 +5927,14 @@ app.post("/api/gemini/search-by-image", publicFormRateLimiter, async (req, res) 
       brand: p.brand,
       category: p.category,
       barcode: p.barcode,
-      description: p.description ? p.description.slice(0, 150) : ''
+      description: p.description ? String(p.description).slice(0, 150) : ''
     }));
 
     const promptText = `You are an expert visual search AI for 'Korean Skin Food BD', an authentic K-Beauty store in Bangladesh.
 Analyze the uploaded image and search for matching products in our store catalog.
 
 Current Store Catalog:
-${JSON.stringify(catalogSummary, null, 2)}
+${JSON.stringify(catalogSummary)}
 
 Instructions:
 1. Identify details in the photo:
@@ -5944,15 +5951,40 @@ Instructions:
 3. Return a strict JSON object with:
    - "detectedItem": object with "brand", "name", "category", "description", "skinConcernOrFeature"
    - "matches": array of objects with "productId", "matchScore", "reason"
-   - "analysisSummary": short string summary (e.g. "Identified COSRX Snail Mucin Essence in photo.")
-
-Return ONLY valid JSON. Do NOT wrap in backticks or markdown formatting.`;
+   - "analysisSummary": short string summary (e.g. "Identified COSRX Snail Mucin Essence in photo.")`;
 
     const response = await callGeminiGenerate({
       preferredModel: "gemini-4-hydrogen",
-      contents: [imagePart, { text: promptText }],
+      contents: { parts: [imagePart, { text: promptText }] },
       config: {
-        responseMimeType: "application/json"
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            detectedItem: {
+              type: Type.OBJECT,
+              properties: {
+                brand: { type: Type.STRING },
+                name: { type: Type.STRING },
+                category: { type: Type.STRING },
+                description: { type: Type.STRING },
+                skinConcernOrFeature: { type: Type.STRING }
+              }
+            },
+            matches: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  productId: { type: Type.STRING },
+                  matchScore: { type: Type.NUMBER },
+                  reason: { type: Type.STRING }
+                }
+              }
+            },
+            analysisSummary: { type: Type.STRING }
+          }
+        }
       }
     });
 
@@ -5962,22 +5994,14 @@ Return ONLY valid JSON. Do NOT wrap in backticks or markdown formatting.`;
       const cleanJson = responseText.replace(/```json/g, "").replace(/```/g, "").trim();
       jsonResult = JSON.parse(cleanJson);
     } catch (parseErr) {
-      console.warn("Failed to parse Gemini image search response, using fallback format:", parseErr);
-      jsonResult = {
-        detectedItem: {
-          brand: "K-Beauty Brand",
-          name: "Skincare Product",
-          category: "Skincare",
-          description: responseText.slice(0, 200),
-          skinConcernOrFeature: "Skincare"
-        },
-        matches: [],
-        analysisSummary: "Image search completed."
-      };
+      console.warn("Failed to parse Gemini image search response:", parseErr);
+      return res.status(502).json({
+        error: "Could not parse visual analysis response. Please try again with a clearer photo."
+      });
     }
 
-    // If matches array is empty, attempt local catalog keyword heuristics
-    if (!jsonResult.matches || jsonResult.matches.length === 0) {
+    // If matches array is empty, attempt local catalog keyword matching on detected fields
+    if (!Array.isArray(jsonResult.matches) || jsonResult.matches.length === 0) {
       const detectedName = (jsonResult?.detectedItem?.name || "").toLowerCase();
       const detectedBrand = (jsonResult?.detectedItem?.brand || "").toLowerCase();
       if (storeProducts.length > 0 && (detectedName || detectedBrand)) {
@@ -5985,7 +6009,7 @@ Return ONLY valid JSON. Do NOT wrap in backticks or markdown formatting.`;
           .filter((p: any) => {
             const pName = (p.name || "").toLowerCase();
             const pBrand = (p.brand || "").toLowerCase();
-            return (detectedBrand && pBrand.includes(detectedBrand)) || 
+            return (detectedBrand && pBrand.includes(detectedBrand)) ||
                    (detectedName && (pName.includes(detectedName) || detectedName.includes(pName)));
           })
           .slice(0, 4)
@@ -6005,27 +6029,16 @@ Return ONLY valid JSON. Do NOT wrap in backticks or markdown formatting.`;
       ...jsonResult
     });
   } catch (err: any) {
-    console.warn("Gemini Search By Image Error, using local catalog fallback:", err?.message || err);
-    
-    // Provide graceful visual search response instead of 500
-    const storeProducts = Array.isArray(catalog) ? catalog : [];
-    const fallbackMatches = storeProducts.slice(0, 3).map((p: any) => ({
-      productId: p.id,
-      matchScore: 70,
-      reason: `Popular store item: ${p.name}`
-    }));
-
-    return res.json({
-      success: true,
-      detectedItem: {
-        brand: storeProducts[0]?.brand || "K-Beauty",
-        name: "Authentic Skincare Item",
-        category: "Skincare",
-        description: "Image captured successfully. Showing relevant products from your catalog.",
-        skinConcernOrFeature: "Hydration & Glow"
-      },
-      matches: fallbackMatches,
-      analysisSummary: "Image scanned. Displaying store catalog results."
+    console.error("Gemini Search By Image Error:", err?.message || err);
+    const status = Number(err?.status || err?.code);
+    if (status === 429) {
+      return res.status(429).json({ error: "AI image search quota reached. Please wait a moment and try again." });
+    }
+    if (status === 400 || status === 403) {
+      return res.status(status).json({ error: "AI image search authorization failed. Please check the API key in Settings > Secrets." });
+    }
+    return res.status(502).json({
+      error: err?.message || "Failed to analyze the uploaded image. Please try again."
     });
   }
 });
@@ -6399,206 +6412,175 @@ app.post("/api/meta-ads/sync", (req, res) => {
 });
 
 // 3. WhatsApp Assistant Chatbot Endpoint
+let chatbotCatalogCache: { items: any[]; fetchedAt: number } = { items: [], fetchedAt: 0 };
+const CHATBOT_CATALOG_TTL_MS = 2 * 60 * 1000;
+
 app.post("/api/chatbot", async (req, res) => {
-  const { messages } = req.body;
+  const { messages } = req.body || {};
   if (!messages || !Array.isArray(messages)) {
     return res.status(400).json({ error: "Messages array is required" });
   }
 
+  if (!ai) {
+    return res.status(503).json({
+      error: "AI skincare assistant is not configured yet. Please check your Gemini API key in Settings > Secrets."
+    });
+  }
+
   let catalog: any[] = [];
-  if (db) {
+  const now = Date.now();
+  if (chatbotCatalogCache.items.length > 0 && now - chatbotCatalogCache.fetchedAt < CHATBOT_CATALOG_TTL_MS) {
+    catalog = chatbotCatalogCache.items;
+  } else if (db) {
     try {
       const productsSnap = await getDocs(collection(db, "products"));
-      productsSnap.forEach(docSnap => {
+      productsSnap.forEach((docSnap) => {
         const data = docSnap.data();
         catalog.push({
           id: docSnap.id,
           name: data.name,
           brand: data.brand,
           category: data.category,
-          price: data.price,
-          stock: data.stock,
-          description: data.description,
-          skinTypes: data.skinTypes || []
+          price: data.discountRetailPrice || data.retailPrice || data.price || 0,
+          stock: data.stock ?? 0,
+          description: data.description ? String(data.description).slice(0, 120) : "",
+          skinTypes: Array.isArray(data.skinTypes) ? data.skinTypes : []
         });
       });
+      if (catalog.length > 0) {
+        chatbotCatalogCache = { items: catalog, fetchedAt: now };
+      }
     } catch (dbErr) {
-      console.error("Failed to load products for chatbot from DB:", dbErr);
+      console.warn("Could not load products for chatbot from DB:", (dbErr as any)?.message || dbErr);
+      if (chatbotCatalogCache.items.length > 0) {
+        catalog = chatbotCatalogCache.items;
+      }
     }
   }
 
   if (catalog.length === 0) {
     catalog = [
-      { id: 'cosrx-snail-96', name: 'COSRX Advanced Snail 96 Mucin Power Essence', brand: 'COSRX', category: 'Serum & Essence', price: 1850, stock: 24, description: 'Lightweight essence with 96.3% Snail Secretion Filtrate for deep skin hydration and natural glowing skin.', skinTypes: ['Dry', 'Sensitive', 'Acne-Prone', 'Combination'] },
-      { id: 'boj-sunscreen-rice', name: 'Beauty of Joseon Relief Sun : Rice + Probiotics SPF50+', brand: 'Beauty of Joseon', category: 'Sunscreen', price: 1650, stock: 5, description: 'Lightweight and creamy organic sunscreen with 30% rice extract and grain fermented extracts.', skinTypes: ['Sensitive', 'Dry', 'Combination'] },
-      { id: 'cosrx-cleanser-goodmorning', name: 'COSRX Low pH Good Morning Gel Cleanser', brand: 'COSRX', category: 'Cleanser', price: 1150, stock: 42, description: 'Mildly acidic gel cleanser with tea tree oil and BHA to soothe, exfoliate, and hydrate.', skinTypes: ['Oily', 'Sensitive', 'Acne-Prone', 'Combination'] },
-      { id: 'anua-toner-77', name: 'Anua Heartleaf 77% Soothing Toner', brand: 'Anua', category: 'Toner', price: 2100, stock: 12, description: 'Highly soothing toner with 77% Heartleaf Extract, perfect for calming redness and skin inflammation.', skinTypes: ['Sensitive', 'Acne-Prone', 'Oily', 'Combination'] },
-      { id: 'skin1004-centella-ampoule', name: 'Skin1004 Madagascar Centella Ampoule', brand: 'Skin1004', category: 'Serum & Essence', price: 1950, stock: 3, description: 'Made with 100% Centella Asiatica Extract to soothe irritated skin, calm dry patches, and balance sebum.', skinTypes: ['Sensitive', 'Dry', 'Acne-Prone'] }
+      { id: "cosrx-snail-96", name: "COSRX Advanced Snail 96 Mucin Power Essence", brand: "COSRX", category: "Serum & Essence", price: 1850, stock: 24, description: "Lightweight essence with 96.3% Snail Secretion Filtrate for deep skin hydration and natural glowing skin.", skinTypes: ["Dry", "Sensitive", "Acne-Prone", "Combination"] },
+      { id: "boj-sunscreen-rice", name: "Beauty of Joseon Relief Sun : Rice + Probiotics SPF50+", brand: "Beauty of Joseon", category: "Sunscreen", price: 1650, stock: 5, description: "Lightweight and creamy organic sunscreen with 30% rice extract and grain fermented extracts.", skinTypes: ["Sensitive", "Dry", "Combination"] },
+      { id: "cosrx-cleanser-goodmorning", name: "COSRX Low pH Good Morning Gel Cleanser", brand: "COSRX", category: "Cleanser", price: 1150, stock: 42, description: "Mildly acidic gel cleanser with tea tree oil and BHA to soothe, exfoliate, and hydrate.", skinTypes: ["Oily", "Sensitive", "Acne-Prone", "Combination"] },
+      { id: "anua-toner-77", name: "Anua Heartleaf 77% Soothing Toner", brand: "Anua", category: "Toner", price: 2100, stock: 12, description: "Highly soothing toner with 77% Heartleaf Extract, perfect for calming redness and skin inflammation.", skinTypes: ["Sensitive", "Acne-Prone", "Oily", "Combination"] },
+      { id: "skin1004-centella-ampoule", name: "Skin1004 Madagascar Centella Ampoule", brand: "Skin1004", category: "Serum & Essence", price: 1950, stock: 3, description: "Made with 100% Centella Asiatica Extract to soothe irritated skin, calm dry patches, and balance sebum.", skinTypes: ["Sensitive", "Dry", "Acne-Prone"] }
     ];
   }
 
-  // Format the chat history as a log for prompt clarity
-  const historyText = messages.map((m: any) => `${m.sender === 'user' ? 'User' : 'Assistant'}: "${m.text}"`).join("\n");
+  const recentMessages = messages.slice(-12);
+  const historyText = recentMessages
+    .map((m: any) => `${m.sender === "user" ? "User" : "Assistant"}: ${String(m.text || "").trim()}`)
+    .join("\n");
 
-  const runRuleBasedFallback = () => {
-    const textLower = historyText.toLowerCase();
-    let isConfirmed = false;
-    let phone = "";
-    let address = "";
-    let productsList: any[] = [];
+  // Pre-rank catalog by conversation keyword overlap to keep prompt lean & fast (max 20 items)
+  const queryTokens = historyText
+    .toLowerCase()
+    .split(/[^a-z0-9\u0980-\u09ff]+/)
+    .filter((w) => w.length >= 2);
+  const scoredCatalog = catalog.map((item) => {
+    const hay = `${item.name || ""} ${item.brand || ""} ${item.category || ""} ${(item.skinTypes || []).join(" ")} ${item.description || ""}`.toLowerCase();
+    let score = item.stock > 0 ? 1 : 0;
+    for (const tok of queryTokens) {
+      if (hay.includes(tok)) score += 2;
+    }
+    return { item, score };
+  });
+  scoredCatalog.sort((a, b) => b.score - a.score);
+  const compactCatalogLines = scoredCatalog
+    .slice(0, 20)
+    .map(({ item }) => `- [${item.id}] ${item.name} (${item.brand}, ${item.category}) ৳${item.price} | Stock:${item.stock}${item.skinTypes?.length ? ` | Skin:${item.skinTypes.join("/")}` : ""}`)
+    .join("\n");
 
-    // Extract potential products
-    if (textLower.includes("snail") || textLower.includes("essence") || textLower.includes("à¦¸à§à¦¨à§‡à¦‡à¦²")) {
-      productsList.push({ id: "cosrx-snail-96", name: "COSRX Advanced Snail 96 Mucin Power Essence", price: 1850, quantity: 1 });
-    }
-    if (textLower.includes("sunscreen") || textLower.includes("spf") || textLower.includes("à¦¸à¦¾à¦¨à¦¸à§à¦•à§à¦°à¦¿à¦¨") || textLower.includes("joseon")) {
-      productsList.push({ id: "boj-sunscreen-rice", name: "Beauty of Joseon Relief Sun : Rice + Probiotics SPF50+", price: 1650, quantity: 1 });
-    }
-    if (textLower.includes("cleanser") || textLower.includes("à¦•à§à¦²à¦¿à¦¨à¦œà¦¾à¦°") || textLower.includes("low ph") || textLower.includes("good morning")) {
-      productsList.push({ id: "cosrx-cleanser-goodmorning", name: "COSRX Low pH Good Morning Gel Cleanser", price: 1150, quantity: 1 });
-    }
-    if (textLower.includes("toner") || textLower.includes("à¦Ÿà§‹à¦¨à¦¾à¦°") || textLower.includes("anua") || textLower.includes("heartleaf")) {
-      productsList.push({ id: "anua-toner-77", name: "Anua Heartleaf 77% Soothing Toner", price: 2100, quantity: 1 });
-    }
-    if (textLower.includes("ampoule") || textLower.includes("à¦…à§à¦¯à¦¾à¦®à§à¦ªà§à¦²") || textLower.includes("centella") || textLower.includes("skin1004")) {
-      productsList.push({ id: "skin1004-centella-ampoule", name: "Madagascar Centella Ampoule", price: 1950, quantity: 1 });
-    }
+  const systemInstruction = `You are 'Korean Skin Food Assistant', a warm K-beauty skincare assistant for Korean Skin Food BD.
+Help customers pick authentic Korean skincare products from the catalog below and conversationally take orders.
 
-    if (productsList.length === 0) {
-      productsList.push({ id: "cosrx-snail-96", name: "COSRX Advanced Snail 96 Mucin Power Essence", price: 1850, quantity: 1 });
-    }
+STYLE:
+- Warm texting tone in Bangla by default; switch to English if the customer writes in English.
+- No bullet lists, numbered lists, or markdown formatting in reply. Keep replies short (2-4 sentences) with light emojis (🌸, ✨).
+- Recommend 1-3 matching catalog products with BDT (৳) price naturally.
+- For ordering, ask for product/qty, delivery address, and phone number step by step, summarize, and set orderState.isConfirmed=true ONLY after explicit user confirmation.
 
-    // Extract phone
-    const phoneMatch = historyText.match(/(?:\+?88)?01[3-9]\d{8}/);
-    if (phoneMatch) {
-      phone = phoneMatch[0];
-    }
-
-    // Extract address
-    const lines = historyText.split("\n");
-    for (const line of lines) {
-      if (line.includes("User:") && (line.includes("Dhaka") || line.includes("dhaka") || line.includes("à¦¢à¦¾à¦•à¦¾") || line.includes("Road") || line.includes("Sector") || line.includes("Mirpur") || line.includes("Uttara") || line.includes("Dhanmondi") || line.includes("Bangladesh") || line.includes("à¦šà¦Ÿà§à¦Ÿà¦—à§à¦°à¦¾à¦®") || line.includes("Chittagong") || line.includes("Khulna") || line.includes("Sylhet"))) {
-        const clean = line.replace(/User:\s*"/, "").replace(/"\s*$/, "");
-        if (clean.length > 5) {
-          address = clean;
-        }
-      }
-    }
-
-    const lastMessage = messages[messages.length - 1]?.text?.toLowerCase() || "";
-    if (lastMessage.includes("à¦¹à§à¦¯à¦¾à¦") || lastMessage.includes("confirm") || lastMessage.includes("yes") || lastMessage.includes("à¦ à¦¿à¦• à¦†à¦›à§‡") || lastMessage.includes("à¦¹à¦¾") || lastMessage.includes("à¦•à¦¨à¦«à¦¾à¦°à§à¦®")) {
-      if (phone && address && productsList.length > 0) {
-        isConfirmed = true;
-      }
-    }
-
-    let reply = "";
-    if (messages.length <= 1) {
-      reply = "à¦†à¦¸à¦¸à¦¾à¦²à¦¾à¦®à§ à¦†à¦²à¦¾à¦‡à¦•à§à¦®! à¦†à¦®à¦¿ à¦•à§‹à¦°à¦¿à¦¯à¦¼à¦¾à¦¨ à¦¸à§à¦•à¦¿à¦¨ à¦«à§à¦¡ à¦…à§à¦¯à¦¾à¦¸à¦¿à¦¸à§à¦Ÿà§à¦¯à¦¾à¦¨à§à¦Ÿà¥¤ à¦†à¦ªà¦¨à¦¾à¦° à¦¤à§à¦¬à¦•à§‡à¦° à¦¯à¦¤à§à¦¨ à¦¨à¦¿à¦¤à§‡ à¦†à¦®à¦¿ à¦à¦–à¦¾à¦¨à§‡ à¦†à¦›à¦¿à¥¤ à¦†à¦ªà¦¨à¦¾à¦° à¦¤à§à¦¬à¦•à§‡à¦° à¦§à¦°à¦£ à¦•à§‡à¦®à¦¨ à¦à¦¬à¦‚ à¦•à¦¿ à¦§à¦°à¦£à§‡à¦° à¦¸à¦®à¦¸à§à¦¯à¦¾ à¦¸à¦®à¦¾à¦§à¦¾à¦¨ à¦•à¦°à¦¤à§‡ à¦šà¦¾à¦šà§à¦›à§‡à¦¨? à¦¯à§‡à¦®à¦¨: à¦¤à§ˆà¦²à¦¾à¦•à§à¦¤ à¦¬à¦¾ à¦¶à§à¦·à§à¦• à¦¤à§à¦¬à¦•, à¦¬à§à¦°à¦£ à¦¬à¦¾ à¦¹à¦¾à¦‡à¦¡à§à¦°à§‡à¦¶à¦¨à§‡à¦° à¦¸à¦®à¦¸à§à¦¯à¦¾? ðŸŒ¸";
-    } else if (textLower.includes("oily") || textLower.includes("à¦¤à§ˆà¦²à¦¾à¦•à§à¦¤") || textLower.includes("à¦¬à§à¦°à¦¨") || textLower.includes("acne") || textLower.includes("sensitive")) {
-      reply = "à¦†à¦ªà¦¨à¦¾à¦° à¦¤à§à¦¬à¦•à§‡à¦° à¦œà¦¨à§à¦¯ à¦†à¦®à¦¾à¦¦à§‡à¦° COSRX Low pH Good Morning Gel Cleanser (à§³à§§à§§à§«à§¦) à¦…à¦¤à§à¦¯à¦¨à§à¦¤ à¦•à¦¾à¦°à§à¦¯à¦•à¦°à§€ à¦¹à¦¬à§‡à¥¤ à¦à¦Ÿà¦¿ à¦Ÿà¦¿ à¦Ÿà§à¦°à¦¿ à¦…à§Ÿà§‡à¦² à¦à¦¬à¦‚ BHA à¦¸à¦®à§ƒà¦¦à§à¦§ à¦¯à¦¾ à¦¤à§à¦¬à¦• à¦¶à¦¾à¦¨à§à¦¤ à¦“ à¦à¦•à§à¦¸à¦«à§‹à¦²à¦¿à¦¯à¦¼à§‡à¦Ÿ à¦•à¦°à§‡à¥¤ à¦†à¦ªà¦¨à¦¿ à¦•à¦¿ à¦à¦Ÿà¦¿ à¦…à¦°à§à¦¡à¦¾à¦° à¦•à¦°à¦¤à§‡ à¦šà¦¾à¦¨? ðŸŒ¸";
-    } else if (textLower.includes("dry") || textLower.includes("à¦¶à§à¦·à§à¦•") || textLower.includes("hydration") || textLower.includes("glow")) {
-      reply = "à¦¶à§à¦·à§à¦• à¦¤à§à¦¬à¦•à§‡à¦° à¦—à¦­à§€à¦° à¦†à¦°à§à¦¦à§à¦°à¦¤à¦¾à¦° à¦œà¦¨à§à¦¯ COSRX Advanced Snail 96 Mucin Power Essence (à§³à§§à§®à§«à§¦) à¦¬à§à¦¯à¦¬à¦¹à¦¾à¦° à¦•à¦°à¦¾ à¦‰à¦šà¦¿à¦¤à¥¤ à¦à¦Ÿà¦¿ à¦¤à§à¦¬à¦•à§‡ à¦¦à§à¦°à§à¦¤ à¦¶à§‹à¦·à¦¿à¦¤ à¦¹à§Ÿà§‡ à¦¨à§à¦¯à¦¾à¦šà¦¾à¦°à¦¾à¦² à¦—à§à¦²à§‹ à¦¦à§‡à§Ÿà¥¤ à¦†à¦ªà¦¨à¦¿ à¦•à¦¿ à¦à¦Ÿà¦¿ à¦…à¦°à§à¦¡à¦¾à¦° à¦•à¦°à¦¤à§‡ à¦šà¦¾à¦¨? âœ¨";
-    } else if (textLower.includes("order") || textLower.includes("à¦•à¦¿à¦¨à¦¬") || textLower.includes("à¦¨à¦¿à¦¤à§‡ à¦šà¦¾à¦‡") || textLower.includes("buy")) {
-      if (!phone) {
-        reply = "à¦…à¦°à§à¦¡à¦¾à¦° à¦•à¦°à¦¾à¦° à¦œà¦¨à§à¦¯ à¦…à¦¨à§à¦—à§à¦°à¦¹ à¦•à¦°à§‡ à¦†à¦ªà¦¨à¦¾à¦° à¦¸à¦šà¦² à¦®à§‹à¦¬à¦¾à¦‡à¦² à¦¨à¦¾à¦®à§à¦¬à¦¾à¦°à¦Ÿà¦¿ à¦¬à¦²à§à¦¨à¥¤";
-      } else if (!address) {
-        reply = "à¦…à¦¨à§‡à¦• à¦§à¦¨à§à¦¯à¦¬à¦¾à¦¦! à¦à¦¬à¦¾à¦° à¦†à¦ªà¦¨à¦¾à¦° à¦¡à§‡à¦²à¦¿à¦­à¦¾à¦°à¦¿ à¦…à§à¦¯à¦¾à¦¡à§à¦°à§‡à¦¸ à¦¬à¦¾ à¦ à¦¿à¦•à¦¾à¦¨à¦¾à¦Ÿà¦¿ à¦…à¦¨à§à¦—à§à¦°à¦¹ à¦•à¦°à§‡ à¦œà¦¾à¦¨à¦¾à¦¨à¥¤";
-      } else {
-        reply = `à¦§à¦¨à§à¦¯à¦¬à¦¾à¦¦! à¦†à¦ªà¦¨à¦¾à¦° à¦…à¦°à§à¦¡à¦¾à¦° à¦¸à¦¾à¦®à¦¾à¦°à¦¿:\n\nà¦ªà¦£à§à¦¯: ${productsList.map(p => `${p.name} (à§³${p.price})`).join(", ")}\nà¦®à§‹à¦¬à¦¾à¦‡à¦²: ${phone}\nà¦ à¦¿à¦•à¦¾à¦¨à¦¾: ${address}\n\nà¦¸à¦¬ à¦¤à¦¥à§à¦¯ à¦•à¦¿ à¦ à¦¿à¦• à¦†à¦›à§‡? 'à¦¹à§à¦¯à¦¾à¦' à¦¬à¦¾ 'confirm' à¦²à¦¿à¦–à§‡ à¦…à¦°à§à¦¡à¦¾à¦°à¦Ÿà¦¿ à¦¨à¦¿à¦¶à§à¦šà¦¿à¦¤ à¦•à¦°à§à¦¨à¥¤`;
-      }
-    } else if (phone && address && !isConfirmed) {
-      reply = `à¦§à¦¨à§à¦¯à¦¬à¦¾à¦¦! à¦†à¦ªà¦¨à¦¾à¦° à¦…à¦°à§à¦¡à¦¾à¦° à¦¸à¦¾à¦®à¦¾à¦°à¦¿:\n\nà¦ªà¦£à§à¦¯: ${productsList.map(p => `${p.name} (à§³${p.price})`).join(", ")}\nà¦®à§‹à¦¬à¦¾à¦‡à¦²: ${phone}\nà¦ à¦¿à¦•à¦¾à¦¨à¦¾: ${address}\n\nà¦¸à¦¬ à¦¤à¦¥à§à¦¯ à¦•à¦¿ à¦ à¦¿à¦• à¦†à¦›à§‡? 'à¦¹à§à¦¯à¦¾à¦' à¦¬à¦¾ 'confirm' à¦²à¦¿à¦–à§‡ à¦…à¦°à§à¦¡à¦¾à¦°à¦Ÿà¦¿ à¦¨à¦¿à¦¶à§à¦šà¦¿à¦¤ à¦•à¦°à§à¦¨à¥¤`;
-    } else if (isConfirmed) {
-      reply = "à¦…à¦¸à¦¾à¦§à¦¾à¦°à¦£! à¦†à¦ªà¦¨à¦¾à¦° à¦…à¦°à§à¦¡à¦¾à¦°à¦Ÿà¦¿ à¦•à¦¨à¦«à¦¾à¦°à§à¦® à¦•à¦°à¦¾ à¦¹à§Ÿà§‡à¦›à§‡à¥¤ à¦¨à¦¿à¦šà§‡ 'Send Order via WhatsApp' à¦¬à¦¾à¦Ÿà¦¨à§‡ à¦•à§à¦²à¦¿à¦• à¦•à¦°à§‡ à¦†à¦®à¦¾à¦¦à§‡à¦° à¦¹à§‹à§Ÿà¦¾à¦Ÿà¦¸à¦…à§à¦¯à¦¾à¦ª à¦¨à¦¾à¦®à§à¦¬à¦¾à¦°à§‡ à¦…à¦°à§à¦¡à¦¾à¦°à¦Ÿà¦¿ à¦¸à¦®à§à¦ªà¦¨à§à¦¨ à¦•à¦°à§à¦¨à¥¤ à¦§à¦¨à§à¦¯à¦¬à¦¾à¦¦! ðŸŒ¸âœ¨";
-    } else {
-      reply = "à¦†à¦®à¦¿ à¦¬à§à¦à¦¤à§‡ à¦ªà§‡à¦°à§‡à¦›à¦¿à¥¤ à¦†à¦ªà¦¨à¦¿ à¦•à¦¿ à¦•à§‹à¦¨ à¦¨à¦¿à¦°à§à¦¦à¦¿à¦·à§à¦Ÿ à¦ªà§à¦°à§‹à¦¡à¦¾à¦•à§à¦Ÿ à¦¸à¦®à§à¦ªà¦°à§à¦•à§‡ à¦œà¦¾à¦¨à¦¤à§‡ à¦šà¦¾à¦¨ à¦¬à¦¾ à¦…à¦°à§à¦¡à¦¾à¦° à¦•à¦°à¦¤à§‡ à¦šà¦¾à¦¨? à¦†à¦®à¦¾à¦¦à§‡à¦° à¦•à¦¾à¦›à§‡ COSRX Snail Essence (à§³à§§à§®à§«à§¦) à¦à¦¬à¦‚ Joseon Sunscreen (à§³à§§à§¬à§«à§¦) à¦à¦­à§‡à¦‡à¦²à§‡à¦¬à¦² à¦†à¦›à§‡à¥¤";
-    }
-
-    return res.json({
-      reply,
-      orderState: {
-        products: productsList,
-        phone: phone || "",
-        address: address || "",
-        isConfirmed
-      }
-    });
-  };
-
-  if (!ai) {
-    return runRuleBasedFallback();
-  }
+Catalog:
+${compactCatalogLines}`;
 
   try {
-    const systemInstruction = `You are a warm, helpful, K-beauty skin assistant at Korean Skin Food BD. Your name is 'Korean Skin Food Assistant'.
-Your goal is to guide the customer to find authentic Korean skincare products, answer their skincare concerns, and conversationally take their order.
-
-CRITICAL INSTRUCTIONS FOR CONVERSATION STYLE:
-1. Speak in a warm, texting-style tone in Bangla by default. Switch to English if the customer writes in English.
-2. NEVER use bullet-point lists, numbered lists, markdown titles (#, ##), or bolded blocks in your chat replies. Keep it conversational like a real human texting a friend on WhatsApp.
-3. Keep replies relatively concise, friendly, and easy to read. Use emojis naturally (like ðŸŒ¸, âœ¨, ðŸ§´, â˜€ï¸).
-4. Do NOT sound robotic.
-
-SKINCARE CONSULTATION CONVERSATION FLOW:
-- Greet the user warmly.
-- If they haven't mentioned their skin type or main concern, ask about it nicely (Dry / Oily / Combination / Sensitive / Normal; Acne / Brightening / Hydration / Anti-aging).
-- Once they share, recommend 1 to 3 specific products from our real catalog below. Mention their name and price in BDT (à§³) naturally in your response text.
-- If they show interest in buying, ask which product(s) and how many they want, their delivery address, and their phone number. Ask these details conversationally, one or two questions at a time (e.g. first ask which products, then ask for address and phone), rather than sending a bulk form.
-- Once you have the items, quantities, phone number, and delivery address, summarize the order back to them in the chat text and ask them to confirm (e.g., 'à¦¤à¦¾à¦¹à¦²à§‡ à¦•à¦¨à¦«à¦¾à¦°à§à¦® à¦•à¦°à¦›à¦¿...').
-- Once the customer explicitly confirms the summary (e.g., they say yes, à¦ à¦¿à¦• à¦†à¦›à§‡, à¦¹à§à¦¯à¦¾à¦, confirm, etc.), set orderState.isConfirmed to true in your JSON output.
-
-Here is the real-time product catalog:
-${JSON.stringify(catalog, null, 2)}
-
-OUTPUT FORMAT:
-You MUST return your output as a strict, valid JSON object with exactly two keys:
-1. "reply": The conversational text reply to send to the user (contains emojis, warm, text-style, no bullet points, in the matching language Bangla/English).
-2. "orderState": An object representing the parsed order details extracted from the conversation history:
-   - "products": An array of objects: \`[{ id: string, name: string, price: number, quantity: number }]\`
-   - "phone": string (the extracted phone number, or empty string "" if not found)
-   - "address": string (the extracted delivery address, or empty string "" if not found)
-   - "isConfirmed": boolean (MUST be true ONLY after the customer explicitly confirms your order summary in the last turn).
-
-Do not include any markdown syntax, raw text, or backticks (\`\`\`json) outside the JSON structure. Return ONLY valid JSON.`;
-
-    let response: any = null;
-    let success = false;
-
-    try {
-      response = await callGeminiGenerate({
-        preferredModel: "gemini-3.7-flash",
-        contents: [
-          { text: systemInstruction },
-          { text: `Current Conversation History:\n${historyText}\n\nGenerate the next response in JSON format:` }
-        ],
-        config: {
-          responseMimeType: "application/json"
+    const response = await callGeminiGenerate({
+      preferredModel: "gemini-4-hydrogen",
+      contents: `Conversation:\n${historyText}\n\nReturn JSON with "reply" and "orderState".`,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            reply: {
+              type: Type.STRING,
+              description: "Conversational reply in Bangla or English matching the user's language, no markdown lists."
+            },
+            orderState: {
+              type: Type.OBJECT,
+              properties: {
+                products: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING },
+                      name: { type: Type.STRING },
+                      price: { type: Type.NUMBER },
+                      quantity: { type: Type.INTEGER }
+                    }
+                  }
+                },
+                phone: { type: Type.STRING },
+                address: { type: Type.STRING },
+                isConfirmed: { type: Type.BOOLEAN }
+              }
+            }
+          }
         }
-      });
-      success = true;
-    } catch (callErr: any) {
-      console.log("[Gemini Chatbot] API call note, falling back to rule-based engine:", callErr?.message || callErr);
-      return runRuleBasedFallback();
-    }
+      }
+    });
 
-    if (success && response) {
-      const rawText = response.text || "{}";
-      const cleanJson = rawText.replace(/```json/g, "").replace(/```/g, "").trim();
-      const result = JSON.parse(cleanJson);
-      res.json(result);
-    } else {
-      throw new Error("No response returned from Gemini models");
-    }
+    const rawText = (response?.text || "{}").trim();
+    const cleanJson = rawText.replace(/```json/g, "").replace(/```/g, "").trim();
+    const result = JSON.parse(cleanJson);
 
+    return res.json({
+      reply: typeof result?.reply === "string" && result.reply.trim()
+        ? result.reply
+        : "আসসালামু আলাইকুম! আপনার ত্বকের যত্নে কীভাবে সাহায্য করতে পারি? 🌸",
+      orderState: {
+        products: Array.isArray(result?.orderState?.products) ? result.orderState.products : [],
+        phone: typeof result?.orderState?.phone === "string" ? result.orderState.phone : "",
+        address: typeof result?.orderState?.address === "string" ? result.orderState.address : "",
+        isConfirmed: Boolean(result?.orderState?.isConfirmed)
+      }
+    });
   } catch (error: any) {
-    console.error("Gemini chatbot error, running rule-based fallback:", error);
-    try {
-      return runRuleBasedFallback();
-    } catch (fallbackErr: any) {
-      console.error("Critical: Rule-based fallback failed too:", fallbackErr);
-      res.status(500).json({ error: "Gemini chatbot failed completely", details: error.message });
+    const errMsg = error?.message || String(error || "");
+    const status = Number(error?.status || error?.code || (errMsg.includes("504") || errMsg.includes("DEADLINE_EXCEEDED") ? 504 : errMsg.includes("503") || errMsg.includes("UNAVAILABLE") ? 503 : 0));
+    console.warn("[Gemini Chatbot] Upstream response notice:", status || "unknown", errMsg.slice(0, 160));
+    if (status === 429) {
+      return res.status(429).json({
+        error: "এই মুহূর্তে অনেক বেশি রিকোয়েস্ট আসছে। অনুগ্রহ করে একটু পর আবার চেষ্টা করুন বা হোয়াটসঅ্যাপে মেসেজ দিন! 🌸"
+      });
     }
+    if (status === 503 || status === 504) {
+      return res.status(status).json({
+        error: "AI অ্যাসিস্ট্যান্ট সার্ভারটি এই মুহূর্তে একটু ব্যস্ত রয়েছে। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন বা সরাসরি হোয়াটসঅ্যাপে নক করুন! 🌸"
+      });
+    }
+    if (status === 400 || status === 403) {
+      return res.status(status).json({
+        error: "AI অ্যাসিস্ট্যান্ট কী (API Key) যাচাই করা যায়নি। অনুগ্রহ করে Settings > Secrets চেক করুন।"
+      });
+    }
+    return res.status(502).json({
+      error: "আমি দুঃখিত, এই মুহূর্তে অ্যাসিস্ট্যান্ট থেকে উত্তর আনা যায়নি। অনুগ্রহ করে একটু পর আবার চেষ্টা করুন বা হোয়াটসঅ্যাপে নক করুন! 🌸"
+    });
   }
 });
 
@@ -10276,6 +10258,24 @@ app.get("/api/pinterest/test-verify", verifyAdminAuth, async (req, res) => {
 // are imported from ./server/modules/catalog-seo/routes
 
 async function startServer() {
+  // Ensure unmatched /api/* routes always return JSON 404 instead of falling through to Vite/SPA HTML
+  app.use("/api", (_req, res) => {
+    return res.status(404).json({ error: "API endpoint not found" });
+  });
+
+  // Ensure Express body-parser / middleware errors on /api/* return JSON instead of HTML
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (!req.path.startsWith("/api/")) {
+      return next(err);
+    }
+    const status = err?.status || err?.statusCode || (err?.type === "entity.too.large" ? 413 : 500);
+    const message =
+      status === 413
+        ? "Request payload is too large. Please use a smaller image."
+        : err?.message || "Internal server error";
+    return res.status(status).json({ error: message });
+  });
+
   let vite: any = null;
   if (process.env.NODE_ENV !== "production") {
     vite = await createViteServer({

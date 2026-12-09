@@ -21,7 +21,6 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { formatCompactNumber } from './AdminSocial';
 import { StoreCatalogSkeleton } from './Skeletons';
-import { ImageSearchModal } from './ImageSearchModal';
 import { ProductCard } from './ProductCard';
 import { ProductQuickViewModal } from './ProductQuickViewModal';
 import { GoogleBusinessReviewsSection } from './GoogleBusinessReviewsSection';
@@ -215,7 +214,6 @@ export const StoreCatalog: React.FC = () => {
   const [selectedSkinType, setSelectedSkinType] = useState('All');
   const [brandSearchTerm, setBrandSearchTerm] = useState('');
   const [isBrandDrawerOpen, setIsBrandDrawerOpen] = useState(false);
-  const [isImageSearchOpen, setIsImageSearchOpen] = useState(false);
   const [isSearchDropdownOpen, setIsSearchDropdownOpen] = useState(false);
   const searchContainerRef = useRef<HTMLDivElement>(null);
 
@@ -612,6 +610,50 @@ export const StoreCatalog: React.FC = () => {
       return matchesSearch && matchesCategory && matchesBrand && matchesSkinType;
     });
   }, [products, searchQuery, selectedCategory, selectedBrand, selectedSkinType]);
+
+  // All matching products for instant first-letter dropdown (name prefix matches prioritized)
+  const dropdownSearchProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+
+    const scored: Array<{ product: Product; rank: number }> = [];
+    for (const p of products) {
+      const name = (p.name || '').toLowerCase();
+      const nameBN = (p.nameBN || '').toLowerCase();
+      const brand = (p.brand || '').toLowerCase();
+      const category = (p.category || '').toLowerCase();
+      const barcode = (p.barcode || '').toLowerCase();
+
+      let rank = -1;
+      if (name.startsWith(q) || nameBN.startsWith(q)) {
+        rank = 0;
+      } else if (
+        name.split(/[\s\-_/()]+/).some((w) => w.startsWith(q)) ||
+        nameBN.split(/[\s\-_/()]+/).some((w) => w.startsWith(q))
+      ) {
+        rank = 1;
+      } else if (name.includes(q) || nameBN.includes(q)) {
+        rank = 2;
+      } else if (brand.startsWith(q)) {
+        rank = 3;
+      } else if (brand.includes(q)) {
+        rank = 4;
+      } else if (category.includes(q) || barcode.includes(q)) {
+        rank = 5;
+      }
+
+      if (rank !== -1) {
+        scored.push({ product: p, rank });
+      }
+    }
+
+    scored.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      return (a.product.name || '').localeCompare(b.product.name || '');
+    });
+
+    return scored.map((entry) => entry.product);
+  }, [products, searchQuery]);
 
   // Resolve products for Botanical Essentials Carousel
   const botanicalProducts = useMemo(() => {
@@ -1257,57 +1299,50 @@ const BrandLogoWordmark: React.FC<{ brandName: string }> = ({ brandName }) => {
         <div className="bg-white p-4 rounded-2xl border border-pink-100 shadow-sm space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
             
-            {/* Search Input with Image Search trigger & Live Dropdown */}
+            {/* Text-Only Search Input with Instant Live Dropdown */}
             <div ref={searchContainerRef} className="relative md:col-span-4">
               <Search size={16} className="absolute left-3 top-2.5 text-pink-400" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setIsSearchDropdownOpen(true);
+                  const val = e.target.value;
+                  setSearchQuery(val);
+                  setIsSearchDropdownOpen(val.trim().length > 0);
                 }}
                 onFocus={() => {
-                  if (searchQuery.trim()) setIsSearchDropdownOpen(true);
+                  if (searchQuery.trim().length > 0) setIsSearchDropdownOpen(true);
                 }}
                 placeholder="Search by product name, brand, barcode..."
-                className="w-full bg-pink-50/10 border border-pink-100 rounded-xl pl-9 pr-24 py-2 text-xs outline-none focus:border-[#E91E8C]"
+                className="w-full bg-pink-50/10 border border-pink-100 rounded-xl pl-9 pr-9 py-2 text-xs outline-none focus:border-[#E91E8C]"
               />
-              <div className="absolute right-2 top-1.5 flex items-center gap-1">
-                {searchQuery && (
+              {searchQuery && (
+                <div className="absolute right-2 top-1.5 flex items-center">
                   <button
                     type="button"
                     onClick={() => {
                       setSearchQuery('');
                       setIsSearchDropdownOpen(false);
                     }}
-                    className="p-1 text-gray-400 hover:text-pink-600"
+                    className="p-1 text-gray-400 hover:text-pink-600 cursor-pointer"
+                    aria-label="Clear search"
                   >
                     <X size={14} />
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setIsImageSearchOpen(true)}
-                  className="px-2 py-1 bg-rose-500 hover:bg-rose-600 text-white rounded-lg text-[11px] font-semibold transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
-                  title="Search catalog by uploading a product photo"
-                >
-                  <Camera size={13} />
-                  <span className="hidden sm:inline">Photo Search</span>
-                </button>
-              </div>
+                </div>
+              )}
 
-              {/* Live Search Autocomplete Dropdown */}
+              {/* Live Search Autocomplete Dropdown — Shows ALL Matching Products */}
               {isSearchDropdownOpen && searchQuery.trim() !== '' && (
                 <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-2xl shadow-xl border border-rose-100 overflow-hidden z-50 animate-fadeIn">
                   <div className="px-3.5 py-2 bg-rose-50/60 border-b border-rose-100 flex items-center justify-between text-xs text-rose-700 font-semibold">
-                    <span>Live Suggestions ({filteredProducts.slice(0, 6).length})</span>
+                    <span>Matching Products ({dropdownSearchProducts.length})</span>
                     <span className="text-[10px] text-slate-400 font-medium">Click to view product</span>
                   </div>
 
-                  {filteredProducts.length > 0 ? (
-                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
-                      {filteredProducts.slice(0, 6).map((product) => (
+                  {dropdownSearchProducts.length > 0 ? (
+                    <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
+                      {dropdownSearchProducts.map((product) => (
                         <div
                           key={product.id}
                           onClick={() => {
@@ -2061,20 +2096,6 @@ const BrandLogoWordmark: React.FC<{ brandName: string }> = ({ brandName }) => {
           </div>
         );
       })}
-
-      {/* Image Search Modal */}
-      <ImageSearchModal
-        isOpen={isImageSearchOpen}
-        onClose={() => setIsImageSearchOpen(false)}
-        catalog={products}
-        onAddToCart={(product) => {
-          if (profile?.wholesaleAccess) {
-            navigate(getProductPath(product));
-          } else {
-            addToCart(product);
-          }
-        }}
-      />
 
       {/* Quick View Modal (GA4: view_item & Meta: ViewContent) */}
       <ProductQuickViewModal
