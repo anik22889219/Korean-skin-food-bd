@@ -70,7 +70,7 @@ jobs:
 
       - name: Smoke test deployed static site
         env:
-          DEPLOY_URL: ${{ steps.hosting.outputs.details_url }}
+          DEPLOY_URL: ${{ github.ref == 'refs/heads/main' && 'https://koreanskinfood.com' || steps.hosting.outputs.details_url }}
         run: |
           set -euo pipefail
           base="${DEPLOY_URL%/}"
