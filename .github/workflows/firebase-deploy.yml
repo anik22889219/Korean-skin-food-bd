@@ -58,6 +58,7 @@ jobs:
           fi
 
       - name: Deploy to Firebase Hosting (via Service Account)
+        id: hosting
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           firebaseServiceAccount: '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}'
@@ -66,3 +67,39 @@ jobs:
           projectId: gen-lang-client-0633897500
           expires: 1d
           disableComment: true
+
+      - name: Smoke test deployed static site
+        env:
+          DEPLOY_URL: ${{ steps.hosting.outputs.details_url }}
+        run: |
+          set -euo pipefail
+          base="${DEPLOY_URL%/}"
+          test -n "$base"
+          curl -fsSL --retry 3 "$base/" -o "$RUNNER_TEMP/ksf-home.html"
+          curl -fsSL --retry 3 "$base/contact-us" -o "$RUNNER_TEMP/ksf-contact.html"
+          curl -fsSL --retry 3 "$base/sitemap.xml" -o "$RUNNER_TEMP/ksf-sitemap.xml"
+          python3 - <<'PY'
+          import pathlib, os, re, urllib.request, urllib.parse
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          local = pathlib.Path("dist/index.html").read_text()
+          home = (temp / "ksf-home.html").read_text()
+          contact = (temp / "ksf-contact.html").read_text()
+          sitemap = (temp / "ksf-sitemap.xml").read_text()
+          asset = re.search(r'<script type="module" crossorigin src="([^"]+)"', local).group(1)
+          assert asset in home and asset in contact, "Unexpected deployed client bundle"
+          urls = re.findall(r"<loc>(.*?)</loc>", sitemap)
+          assert urls and all(u.startswith("https://koreanskinfood.com/") for u in urls), "Incorrect sitemap origin"
+          base = os.environ["DEPLOY_URL"].rstrip("/")
+          with urllib.request.urlopen(base + asset, timeout=30) as response:
+              assert response.status == 200 and response.read(1), "Client bundle not reachable"
+          product_pages = sorted(pathlib.Path("dist/product").rglob("*.html"))
+          assert product_pages, "No prerendered product pages"
+          page = product_pages[0]
+          route = "/" + page.relative_to("dist").as_posix()
+          route = route.removesuffix("/index.html") if route.endswith("/index.html") else route.removesuffix(".html")
+          with urllib.request.urlopen(base + urllib.parse.quote(route), timeout=30) as response:
+              product = response.read().decode()
+          assert re.search(r'<meta[^>]+property="og:title"[^>]+>', product), "Missing product share title"
+          assert product != home, "Product page fell back to homepage HTML"
+          print("Smoke checks passed: homepage, contact, client asset, sitemap origin, product share metadata.")
+          PY
