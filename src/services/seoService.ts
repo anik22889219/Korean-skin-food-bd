@@ -3,6 +3,7 @@ import { SkincareGuide } from '../data/skincareGuides';
 import { BrandSeoProfile } from '../data/brandProfiles';
 import { DEFAULT_SITE_URL, getSiteUrl } from '../utils/siteUrl';
 import { getProductPath } from '../utils/productSlug';
+import { themeService, resolveEffectiveStoreAddress } from './themeService';
 
 export interface SeoMetadata {
   title: string;
@@ -72,37 +73,52 @@ export const buildHomepageSeo = (): SeoMetadata => {
   const siteUrl = getSiteUrl();
   const canonicalUrl = buildCanonicalUrl('/');
 
-  const organizationSchema = {
+  const globalTheme = themeService.getGlobalTheme();
+  const effectiveStoreAddress = resolveEffectiveStoreAddress(undefined, globalTheme);
+  const effectivePhone = (globalTheme.contactPhone || '+8801755837545').trim();
+  const effectiveGmbUrl = (globalTheme.googleMapsUrl || 'https://share.google/lEQv5trQv88b0w8WT').trim();
+  const sameAsLinks = [
+    globalTheme.facebookUrl || 'https://www.facebook.com/koreanskinfoodbd',
+    globalTheme.instagramUrl || 'https://www.instagram.com/koreanskinfoodbd',
+    `https://wa.me/${effectivePhone.replace(/[^\d]/g, '') || '8801755837545'}`,
+    effectiveGmbUrl,
+  ].filter(Boolean);
+
+  const organizationSchema: Record<string, any> = {
     '@context': 'https://schema.org',
     '@type': 'OnlineStore',
     '@id': `${siteUrl}/#organization`,
-    name: 'Korean Skin Food BD',
+    name: globalTheme.siteTitle || 'Korean Skin Food BD',
     alternateName: ['Korean Skin Food Bangladesh', 'KSF BD'],
     url: siteUrl,
     logo: `${siteUrl}/icon.svg`,
     description: DEFAULT_HOMEPAGE_DESCRIPTION,
     priceRange: '৳৳',
-    sameAs: [
-      'https://www.facebook.com/koreanskinfoodbd',
-      'https://www.instagram.com/koreanskinfoodbd',
-      'https://wa.me/8801755837545',
-      'https://share.google/lEQv5trQv88b0w8WT'
-    ],
+    sameAs: sameAsLinks,
     contactPoint: {
       '@type': 'ContactPoint',
-      telephone: '+8801755837545',
+      telephone: effectivePhone,
       contactType: 'customer service',
       areaServed: 'BD',
       availableLanguage: ['Bengali', 'English']
     },
     address: {
       '@type': 'PostalAddress',
-      streetAddress: 'Banani Road 11',
-      addressLocality: 'Dhaka',
-      postalCode: '1213',
+      streetAddress: effectiveStoreAddress,
       addressCountry: 'BD'
     }
   };
+
+  if (
+    typeof globalTheme.storeLatitude === 'number' &&
+    typeof globalTheme.storeLongitude === 'number'
+  ) {
+    organizationSchema.geo = {
+      '@type': 'GeoCoordinates',
+      latitude: globalTheme.storeLatitude,
+      longitude: globalTheme.storeLongitude,
+    };
+  }
 
   const websiteSchema = {
     '@context': 'https://schema.org',

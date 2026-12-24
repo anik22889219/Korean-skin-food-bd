@@ -5,7 +5,6 @@ import fs from "fs";
 import crypto from "crypto";
 import https from "https";
 import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
-import { createServer as createViteServer } from "vite";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getFirestore, collection, doc, getDoc, setDoc, updateDoc, getDocs, runTransaction, query, where, deleteDoc, orderBy } from "firebase/firestore";
 import { initializeSlackSDK, slackService } from "./src/services/slackService";
@@ -61,11 +60,12 @@ import catalogSeoRoutes, {
 } from "./server/modules/catalog-seo/routes";
 import facebookDeletionRoutes from "./server/modules/facebook-deletion/routes";
 import { createYouTubeShortsRouter } from "./server/modules/youtube/routes";
+import storeMapRoutes from "./server/modules/store-map/routes";
 
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 app.set("trust proxy", true);
 
 app.use(express.json({ limit: "50mb" }));
@@ -85,6 +85,7 @@ app.use(mediaRoutes);
 app.use(steadfastCourierRoutes);
 app.use(catalogSeoRoutes);
 app.use(facebookDeletionRoutes);
+app.use(storeMapRoutes);
 app.use(
   createYouTubeShortsRouter({
     invalidateYouTubeHealthCache: () => invalidateYouTubeHealthCache(),
@@ -218,8 +219,6 @@ function getUnifiedGoogleApiKey(): string | undefined {
     process.env.GOOGLE_API_KEY,
     process.env.GEMINI_API_KEY,
     process.env.GOOGLE_PLACES_API_KEY,
-    process.env.GOOGLE_MAPS_API_KEY,
-    process.env.VITE_GOOGLE_MAPS_API_KEY,
   ];
   for (const val of candidates) {
     const trimmed = typeof val === "string" ? val.trim() : "";
@@ -754,7 +753,7 @@ async function fetchAndPersistGmbReviewsForLocation(params: {
         ? Number((allReviews.reduce((s, r) => s + r.rating, 0) / allReviews.length).toFixed(1))
         : 0;
 
-  const profileDoc = {
+  const profileDoc: Record<string, any> = {
     businessName: location.title || "Korean Skin Food BD",
     googleMapsUrl: location.mapsUri || EMPTY_GOOGLE_BUSINESS_DATA.googleMapsUrl,
     writeReviewUrl: location.newReviewUri || location.mapsUri || EMPTY_GOOGLE_BUSINESS_DATA.writeReviewUrl,
@@ -762,6 +761,8 @@ async function fetchAndPersistGmbReviewsForLocation(params: {
     placeId: location.placeId || "",
     address: location.address || EMPTY_GOOGLE_BUSINESS_DATA.address,
     phoneNumber: location.phoneNumber || EMPTY_GOOGLE_BUSINESS_DATA.phoneNumber,
+    ...(typeof location.latitude === "number" && Number.isFinite(location.latitude) ? { latitude: location.latitude } : {}),
+    ...(typeof location.longitude === "number" && Number.isFinite(location.longitude) ? { longitude: location.longitude } : {}),
     overallRating: computedAvg,
     totalReviewsCount: totalReviewCount || allReviews.length,
     ratingBreakdown: breakdown,
@@ -1034,7 +1035,7 @@ app.post("/api/google-business/oauth/locations", verifyAdminAuth, async (req, re
     for (const acc of accounts) {
       const accountName = acc.name;
       const accountDisplayName = acc.accountName || acc.name;
-      const locUrl = `https://mybusinessbusinessinformation.googleapis.com/v1/${accountName}/locations?readMask=name,title,storefrontAddress,websiteUri,metadata,phoneNumbers&pageSize=100`;
+      const locUrl = `https://mybusinessbusinessinformation.googleapis.com/v1/${accountName}/locations?readMask=name,title,storefrontAddress,websiteUri,metadata,phoneNumbers,latlng&pageSize=100`;
       const locRes = await fetch(locUrl, {
         headers: { Authorization: `Bearer ${googleToken}` }
       });
@@ -1051,7 +1052,9 @@ app.post("/api/google-business/oauth/locations", verifyAdminAuth, async (req, re
           placeId: loc.metadata?.placeId || "",
           mapsUri: loc.metadata?.mapsUri || "",
           newReviewUri: loc.metadata?.newReviewUri || "",
-          phoneNumber: loc.phoneNumbers?.primaryPhone || ""
+          phoneNumber: loc.phoneNumbers?.primaryPhone || "",
+          latitude: typeof loc.latlng?.latitude === "number" ? loc.latlng.latitude : undefined,
+          longitude: typeof loc.latlng?.longitude === "number" ? loc.latlng.longitude : undefined
         });
       }
     }
@@ -1258,8 +1261,6 @@ app.delete("/api/google-business/oauth/reply", verifyAdminAuth, async (req, res)
 async function syncPlacesReviewsByQuery(queryOrPlaceId: string, idToken?: string) {
   const placesApiKey =
     process.env.GOOGLE_PLACES_API_KEY?.trim() ||
-    process.env.GOOGLE_MAPS_API_KEY?.trim() ||
-    process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ||
     getUnifiedGoogleApiKey();
 
   if (!placesApiKey) {
@@ -1310,7 +1311,7 @@ async function syncPlacesReviewsByQuery(queryOrPlaceId: string, idToken?: string
   const detailsRes = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`, {
     headers: {
       "X-Goog-Api-Key": placesApiKey,
-      "X-Goog-FieldMask": "id,displayName,formattedAddress,rating,userRatingCount,googleMapsUri,nationalPhoneNumber,reviews"
+      "X-Goog-FieldMask": "id,displayName,formattedAddress,location,rating,userRatingCount,googleMapsUri,nationalPhoneNumber,reviews"
     }
   });
   const detailsJson: any = await detailsRes.json().catch(() => ({}));
@@ -1340,7 +1341,7 @@ async function syncPlacesReviewsByQuery(queryOrPlaceId: string, idToken?: string
     text: rev.text?.text || rev.originalText?.text || ""
   }));
 
-  const profileDoc = {
+  const profileDoc: Record<string, any> = {
     businessName: detailsJson.displayName?.text || "Korean Skin Food BD",
     googleMapsUrl: detailsJson.googleMapsUri || EMPTY_GOOGLE_BUSINESS_DATA.googleMapsUrl,
     writeReviewUrl: `https://search.google.com/local/writereview?placeid=${encodeURIComponent(placeId)}`,
@@ -1348,6 +1349,8 @@ async function syncPlacesReviewsByQuery(queryOrPlaceId: string, idToken?: string
     placeId,
     address: detailsJson.formattedAddress || EMPTY_GOOGLE_BUSINESS_DATA.address,
     phoneNumber: detailsJson.nationalPhoneNumber || EMPTY_GOOGLE_BUSINESS_DATA.phoneNumber,
+    ...(typeof detailsJson.location?.latitude === "number" ? { latitude: detailsJson.location.latitude } : {}),
+    ...(typeof detailsJson.location?.longitude === "number" ? { longitude: detailsJson.location.longitude } : {}),
     overallRating: Number(detailsJson.rating) || 0,
     totalReviewsCount: Number(detailsJson.userRatingCount) || mappedReviews.length,
     ratingBreakdown: computeRatingBreakdown(mappedReviews),
@@ -10278,6 +10281,7 @@ async function startServer() {
 
   let vite: any = null;
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "custom",

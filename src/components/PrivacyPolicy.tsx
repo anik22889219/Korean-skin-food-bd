@@ -7,18 +7,27 @@ import {
 } from 'lucide-react';
 import { SeoHead } from './SeoHead';
 import { buildStaticPageSeo } from '../services/seoService';
-import { themeService, DEFAULT_PAGES_THEME } from '../services/themeService';
-import { PrivacyPageThemeSettings } from '../types/theme';
+import { themeService, DEFAULT_PAGES_THEME, resolveEffectiveStoreAddress } from '../services/themeService';
+import { PrivacyPageThemeSettings, GlobalThemeSettings } from '../types/theme';
 
 export const PrivacyPolicy: React.FC = () => {
   const [privacyTheme, setPrivacyTheme] = useState<PrivacyPageThemeSettings>(() => themeService.getPagesTheme().privacy || DEFAULT_PAGES_THEME.privacy);
+  const [globalTheme, setGlobalTheme] = useState<GlobalThemeSettings>(() => themeService.getGlobalTheme());
 
   useEffect(() => {
     const unsub = themeService.subscribePages((pt) => {
       setPrivacyTheme(pt.privacy || DEFAULT_PAGES_THEME.privacy);
     });
-    return () => unsub();
+    const unsubGlobal = themeService.subscribeGlobal((gt) => {
+      setGlobalTheme(gt);
+    });
+    return () => {
+      unsub();
+      unsubGlobal();
+    };
   }, []);
+
+  const effectiveAddress = resolveEffectiveStoreAddress(privacyTheme.contactAddress, globalTheme);
 
   const privacySeo = React.useMemo(() => buildStaticPageSeo(
     `${privacyTheme.title} - Customer Data Protection & Trust`,
@@ -181,7 +190,7 @@ export const PrivacyPolicy: React.FC = () => {
                       </div>
                       <div>
                         <span className="block text-[10px] text-slate-500 uppercase tracking-wider font-bold">Registered Office</span>
-                        <span className="text-gray-900 font-bold">{privacyTheme.contactAddress}</span>
+                        <span className="text-gray-900 font-bold">{effectiveAddress}</span>
                       </div>
                     </div>
 

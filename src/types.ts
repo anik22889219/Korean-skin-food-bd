@@ -1008,6 +1008,8 @@ export interface GoogleBusinessLocationOption {
   mapsUri?: string;
   newReviewUri?: string;
   phoneNumber?: string;
+  latitude?: number;
+  longitude?: number;
 }
 
 export interface GoogleBusinessProfileData {
@@ -1021,6 +1023,8 @@ export interface GoogleBusinessProfileData {
   city?: string;
   country?: string;
   phoneNumber?: string;
+  latitude?: number;
+  longitude?: number;
   overallRating: number;
   totalReviewsCount: number;
   ratingBreakdown: {

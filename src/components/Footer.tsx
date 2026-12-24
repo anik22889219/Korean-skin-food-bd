@@ -4,18 +4,38 @@ import {
   Wand2, Mail, Phone, MapPin, MessageSquare, 
   ShieldCheck, Truck, HeartHandshake
 } from 'lucide-react';
-import { themeService, DEFAULT_GLOBAL_THEME, DEFAULT_FOOTER_COLUMNS } from '../services/themeService';
+import { themeService, DEFAULT_GLOBAL_THEME, DEFAULT_FOOTER_COLUMNS, resolveEffectiveStoreAddress } from '../services/themeService';
+import { googleBusinessService } from '../services/googleBusinessService';
 import { GlobalThemeSettings, FooterLinkItem } from '../types/theme';
 
 export const Footer: React.FC = () => {
   const [globalTheme, setGlobalTheme] = useState<GlobalThemeSettings>(DEFAULT_GLOBAL_THEME);
+  const [gmbProfile, setGmbProfile] = useState(() => googleBusinessService.getProfileData());
 
   useEffect(() => {
     const unsubscribe = themeService.subscribeGlobal((gt) => {
       setGlobalTheme(gt);
     });
-    return () => unsubscribe();
+    let active = true;
+    googleBusinessService.getProfile().then((data) => {
+      if (active && data) setGmbProfile(data);
+    }).catch(() => {});
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
+
+  const effectiveStoreAddress = resolveEffectiveStoreAddress(
+    undefined,
+    globalTheme,
+    gmbProfile?.address
+  );
+  const effectiveGoogleMapsUrl =
+    globalTheme.googleMapsUrl?.trim() ||
+    gmbProfile?.googleMapsUrl?.trim() ||
+    gmbProfile?.shareUrl?.trim() ||
+    'https://share.google/lEQv5trQv88b0w8WT';
 
   const footerColumns = globalTheme.footerColumns || DEFAULT_FOOTER_COLUMNS;
   const renderFooterLinks = (links: FooterLinkItem[]) =>
@@ -180,7 +200,7 @@ export const Footer: React.FC = () => {
 
                 {/* Google Business Profile Button */}
                 <a
-                  href="https://share.google/lEQv5trQv88b0w8WT"
+                  href={effectiveGoogleMapsUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   id="footer_google_business_link"
@@ -237,7 +257,7 @@ export const Footer: React.FC = () => {
             <div className="space-y-3 text-gray-600 font-semibold">
               <div className="flex items-start gap-2.5">
                 <MapPin size={16} className="text-[#E91E8C] shrink-0 mt-0.5" />
-                <span>{globalTheme.contactAddress || 'Banani Road 11, Dhaka, Bangladesh'}</span>
+                <span>{effectiveStoreAddress}</span>
               </div>
               <div className="flex items-center gap-2.5">
                 <Phone size={16} className="text-[#E91E8C] shrink-0" />

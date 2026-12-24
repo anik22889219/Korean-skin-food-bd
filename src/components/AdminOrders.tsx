@@ -44,7 +44,7 @@ import { productService } from '../services/productService';
 import { useProducts } from '../hooks/queries/products';
 import InvoiceDocument from './InvoiceDocument';
 import { downloadInvoicePDF, printInvoice } from '../utils/invoicePdf';
-import { createSteadfastConsignment } from '../services/steadfastService';
+import { createSteadfastConsignment, syncSteadfastStatus } from '../services/steadfastService';
 import { 
   findProductByScannedCode, 
   scanBarcodeFromImageFile, 
@@ -166,22 +166,54 @@ export const AdminOrders: React.FC = () => {
           setActiveFulfillmentOrder(finalOrder);
         }
 
-        setSteadfastNotice({
-          type: 'success',
-          text: `Successfully dispatched to Steadfast! Consignment ID: ${res.courier.consignmentId}`
-        });
+        const successMsg =
+          res.message || `Successfully dispatched to Steadfast! Consignment ID: ${res.courier.consignmentId}`;
+        setSteadfastNotice({ type: 'success', text: successMsg });
+        setActionFeedback({ type: 'success', text: successMsg });
       } else {
-        setSteadfastNotice({
-          type: 'error',
-          text: res.message || 'Failed to create Steadfast courier consignment.'
-        });
+        const errorMsg = res.message || 'Failed to create Steadfast courier consignment.';
+        setSteadfastNotice({ type: 'error', text: errorMsg });
+        setActionFeedback({ type: 'error', text: errorMsg });
       }
     } catch (err: any) {
       console.error('Steadfast consignment error:', err);
-      setSteadfastNotice({
-        type: 'error',
-        text: err.message || 'Error connecting to Steadfast Courier API.'
-      });
+      const errorMsg = err.message || 'Error connecting to Steadfast Courier API.';
+      setSteadfastNotice({ type: 'error', text: errorMsg });
+      setActionFeedback({ type: 'error', text: errorMsg });
+    } finally {
+      setIsSteadfastLoading(false);
+    }
+  };
+
+  const handleSyncSteadfastStatus = async (orderToSync: Order) => {
+    const cid = orderToSync.courier?.consignmentId;
+    if (!cid || isSteadfastLoading) return;
+    setIsSteadfastLoading(true);
+    setSteadfastNotice(null);
+
+    try {
+      const res = await syncSteadfastStatus(cid);
+      if (res.success && res.deliveryStatus && orderToSync.courier) {
+        const updatedCourier = { ...orderToSync.courier, status: res.deliveryStatus };
+        const updated = posService.updateOrderCourier(orderToSync.id, updatedCourier);
+        const finalOrder = updated || { ...orderToSync, courier: updatedCourier };
+
+        setOrders(prev => prev.map(o => o.id === finalOrder.id ? finalOrder : o));
+        if (selectedOrderDetails?.id === finalOrder.id) setSelectedOrderDetails(finalOrder);
+        if (invoiceModalOrder?.id === finalOrder.id) setInvoiceModalOrder(finalOrder);
+
+        const msg = res.message || `Steadfast status: ${res.deliveryStatus}`;
+        setSteadfastNotice({ type: 'success', text: msg });
+        setActionFeedback({ type: 'success', text: msg });
+      } else {
+        const msg = res.message || 'Could not sync Steadfast delivery status.';
+        setSteadfastNotice({ type: 'error', text: msg });
+        setActionFeedback({ type: 'error', text: msg });
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Error syncing Steadfast status.';
+      setSteadfastNotice({ type: 'error', text: msg });
+      setActionFeedback({ type: 'error', text: msg });
     } finally {
       setIsSteadfastLoading(false);
     }
@@ -1431,15 +1463,41 @@ export const AdminOrders: React.FC = () => {
               <div><strong>Status:</strong> {selectedOrderDetails.status.toUpperCase()}</div>
             </div>
 
+            {steadfastNotice && (
+              <div className={`px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 ${
+                steadfastNotice.type === 'success'
+                  ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                  : 'bg-rose-50 text-rose-900 border border-rose-200'
+              }`}>
+                {steadfastNotice.type === 'success' ? (
+                  <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                )}
+                <span className="break-words">{steadfastNotice.text}</span>
+              </div>
+            )}
+
             {selectedOrderDetails.courier && (
-              <div className="border border-emerald-200 bg-emerald-50/60 rounded-xl p-3 text-xs space-y-1">
-                <div className="font-bold text-emerald-800 uppercase flex items-center gap-1">
-                  <Truck className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Steadfast Courier Dispatched</span>
+              <div className="border border-emerald-200 bg-emerald-50/60 rounded-xl p-3 text-xs space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-emerald-800 uppercase flex items-center gap-1">
+                    <Truck className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Steadfast Courier Dispatched</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSteadfastLoading}
+                    onClick={() => handleSyncSteadfastStatus(selectedOrderDetails)}
+                    className="px-2.5 py-1 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg font-bold text-[11px] flex items-center gap-1 transition-all disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isSteadfastLoading ? 'animate-spin' : ''}`} />
+                    Sync Status
+                  </button>
                 </div>
                 <div className="text-emerald-900 font-mono">Consignment ID: #{selectedOrderDetails.courier.consignmentId}</div>
                 <div className="text-emerald-900 font-mono">Tracking Code: {selectedOrderDetails.courier.trackingCode}</div>
-                <div className="text-emerald-700 capitalize">Status: {selectedOrderDetails.courier.status}</div>
+                <div className="text-emerald-700 capitalize">Status: {String(selectedOrderDetails.courier.status || 'in_review').replace(/_/g, ' ')}</div>
               </div>
             )}
 

@@ -3,6 +3,7 @@ import { GoogleAuthProvider, getAuth, onAuthStateChanged, signInWithPopup } from
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db, firebaseConfig } from './firebase';
 import { authFetch } from './apiClient';
+import { themeService } from './themeService';
 import {
   GoogleBusinessLocationOption,
   GoogleBusinessProfileData,
@@ -513,7 +514,7 @@ export const googleBusinessService = {
       const locations: GoogleBusinessLocationOption[] = [];
       for (const acc of accounts) {
         const locRes = await fetch(
-          `https://mybusinessbusinessinformation.googleapis.com/v1/${acc.name}/locations?readMask=name,title,storefrontAddress,metadata,phoneNumbers&pageSize=100`,
+          `https://mybusinessbusinessinformation.googleapis.com/v1/${acc.name}/locations?readMask=name,title,storefrontAddress,metadata,phoneNumbers,latlng&pageSize=100`,
           { headers: { Authorization: `Bearer ${cachedGmbAccessToken}` } }
         );
         if (!locRes.ok) continue;
@@ -525,11 +526,18 @@ export const googleBusinessService = {
             accountDisplayName: acc.accountName || acc.name,
             locationName: loc.name,
             title: loc.title || acc.accountName || 'Korean Skin Food BD',
-            address: loc.storefrontAddress?.addressLines?.join(', ') || '',
+            address: [
+              ...(Array.isArray(loc.storefrontAddress?.addressLines) ? loc.storefrontAddress.addressLines : []),
+              loc.storefrontAddress?.locality,
+              loc.storefrontAddress?.postalCode,
+              loc.storefrontAddress?.regionCode === 'BD' ? 'Bangladesh' : loc.storefrontAddress?.regionCode,
+            ].filter(Boolean).join(', '),
             placeId: loc.metadata?.placeId || '',
             mapsUri: loc.metadata?.mapsUri || '',
             newReviewUri: loc.metadata?.newReviewUri || '',
             phoneNumber: loc.phoneNumbers?.primaryPhone || '',
+            latitude: typeof loc.latlng?.latitude === 'number' ? loc.latlng.latitude : undefined,
+            longitude: typeof loc.latlng?.longitude === 'number' ? loc.latlng.longitude : undefined,
           });
         }
       }
@@ -579,6 +587,16 @@ export const googleBusinessService = {
         if (response.ok && json.success && json.data) {
           const clean = sanitizeGoogleBusinessProfile(json.data);
           saveProfileToCache(clean);
+          try {
+            await themeService.syncStoreLocationAcrossThemes({
+              address: clean.address,
+              latitude: clean.latitude,
+              longitude: clean.longitude,
+              placeId: clean.placeId,
+              googleMapsUrl: clean.googleMapsUrl,
+              phoneNumber: clean.phoneNumber,
+            });
+          } catch {}
           return { success: true, data: clean, message: json.message };
         }
         if (response.status === 401) {
@@ -722,6 +740,8 @@ export const googleBusinessService = {
       googleMapsUrl: location.mapsUri || current.googleMapsUrl,
       writeReviewUrl: location.newReviewUri || current.writeReviewUrl,
       phoneNumber: location.phoneNumber || current.phoneNumber,
+      latitude: typeof location.latitude === 'number' ? location.latitude : current.latitude,
+      longitude: typeof location.longitude === 'number' ? location.longitude : current.longitude,
       overallRating: computedAvg,
       totalReviewsCount: totalReviewCount || allReviews.length,
       ratingBreakdown: breakdown,
@@ -744,6 +764,16 @@ export const googleBusinessService = {
 
     const clean = sanitizeGoogleBusinessProfile(updated);
     saveProfileToCache(clean);
+    try {
+      await themeService.syncStoreLocationAcrossThemes({
+        address: clean.address,
+        latitude: clean.latitude,
+        longitude: clean.longitude,
+        placeId: clean.placeId,
+        googleMapsUrl: clean.googleMapsUrl,
+        phoneNumber: clean.phoneNumber,
+      });
+    } catch {}
     return {
       success: true,
       data: clean,
@@ -854,6 +884,16 @@ export const googleBusinessService = {
 
     const clean = sanitizeGoogleBusinessProfile(json.data);
     saveProfileToCache(clean);
+    try {
+      await themeService.syncStoreLocationAcrossThemes({
+        address: clean.address,
+        latitude: clean.latitude,
+        longitude: clean.longitude,
+        placeId: clean.placeId,
+        googleMapsUrl: clean.googleMapsUrl,
+        phoneNumber: clean.phoneNumber,
+      });
+    } catch {}
     return { success: true, data: clean, message: json.message };
   },
 

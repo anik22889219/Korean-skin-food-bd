@@ -433,9 +433,27 @@ service cloud.firestore {
     match /ai_agent_runs/{runId} {
       allow read, write: if isStaff();
     }
+    function isValidDeliveryMapSummary(data) {
+      return data.keys().hasAll(['updatedAt', 'totalOrdersMapped', 'areas']) &&
+        data.keys().hasOnly(['updatedAt', 'totalOrdersMapped', 'areas']) &&
+        data.updatedAt is string && data.updatedAt.size() <= 64 &&
+        data.totalOrdersMapped is number && data.totalOrdersMapped >= 0 &&
+        data.areas is list && data.areas.size() <= 100 &&
+        (data.areas.size() == 0 || (
+          data.areas[0] is map &&
+          data.areas[0].keys().hasAll(['id', 'areaName', 'district', 'zone', 'lat', 'lng', 'orderCount']) &&
+          data.areas[0].keys().hasOnly(['id', 'areaName', 'district', 'zone', 'lat', 'lng', 'orderCount', 'lastOrderAt', 'geocodedAt']) &&
+          data.areas[0].areaName is string && data.areas[0].areaName.size() <= 120 &&
+          data.areas[0].zone in ['inside_dhaka', 'outside_dhaka'] &&
+          data.areas[0].lat is number && data.areas[0].lng is number &&
+          data.areas[0].orderCount is number && data.areas[0].orderCount >= 1
+        ));
+    }
+
     match /site_settings/{settingId} {
       allow read: if true;
-      allow write: if isStaff();
+      allow create, update: if isStaff() && (settingId != 'delivery_map_summary' || isValidDeliveryMapSummary(request.resource.data));
+      allow delete: if isStaff();
     }
     match /settings/{settingId} {
       allow read: if true;

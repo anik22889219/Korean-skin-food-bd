@@ -169,6 +169,35 @@ export interface GoogleReviewsSection {
   };
 }
 
+export interface ManualCustomerPin {
+  id: string;
+  areaName: string;
+  district: string;
+  zone: 'inside_dhaka' | 'outside_dhaka' | 'dhaka' | 'outside';
+  lat: number;
+  lng: number;
+  orderCount: number;
+  enabled: boolean;
+}
+
+export type MapPinSourceMode = 'auto_and_manual' | 'auto_only' | 'manual_only';
+
+export interface StoreLocationMapSection {
+  enabled: boolean;
+  subtitle: string;
+  title: string;
+  description: string;
+  embedUrl?: string;
+  pinSourceMode: MapPinSourceMode;
+  shopPinLabel: string;
+  shopHoursText: string;
+  syncWithGmb: boolean;
+  showOrderCounts?: boolean;
+  shopLat?: number;
+  shopLng?: number;
+  manualCustomerPins: ManualCustomerPin[];
+}
+
 export type SectionKey =
   | 'hero'
   | 'featureIcons'
@@ -179,7 +208,8 @@ export type SectionKey =
   | 'validatedFormulations'
   | 'sharedJourney'
   | 'reachReliability'
-  | 'communityLive';
+  | 'communityLive'
+  | 'storeLocationMap';
 
 export interface FooterLinkItem {
   id: string;
@@ -217,6 +247,10 @@ export interface GlobalThemeSettings {
   contactPhone: string;
   contactEmail: string;
   contactAddress?: string;
+  storeLatitude?: number;
+  storeLongitude?: number;
+  googleBusinessPlaceId?: string;
+  googleMapsUrl?: string;
   currencySymbol: string;
   facebookUrl: string;
   instagramUrl: string;
@@ -241,6 +275,7 @@ export interface HomeThemeSettings {
   sharedJourney: SharedJourneySection;
   reachReliability: ReachReliabilitySection;
   communityLive: CommunityLiveSection;
+  storeLocationMap: StoreLocationMapSection;
   updatedAt?: string;
 }
 

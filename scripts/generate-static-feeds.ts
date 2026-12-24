@@ -333,7 +333,7 @@ function ensureDir(dirPath: string) {
   if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true });
 }
 
-const targets = ['public', 'dist'];
+const targets = ['public'];
 
 for (const target of targets) {
   ensureDir(target);
@@ -366,4 +366,4 @@ for (const target of targets) {
   fs.writeFileSync(path.join(target, 'sitemap.xml'), fullSitemapXml);
 }
 
-console.log(`[Feeds] Generated Meta, Pinterest & Sitemap (${sitemapEntries.length} URLs) for ${products.length} products across public/ and dist/.`);
+console.log(`[Feeds] Generated Meta, Pinterest & Sitemap (${sitemapEntries.length} URLs) for ${products.length} products in public/.`);

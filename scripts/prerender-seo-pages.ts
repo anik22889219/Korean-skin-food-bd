@@ -1,7 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { collection, getDocs, getFirestore, initializeFirestore, terminate } from 'firebase/firestore';
 import firebaseConfigJson from '../firebase-applet-config.json';
 import { INITIAL_PRODUCTS } from '../src/data/allProducts';
 import { BRAND_SEO_PROFILES } from '../src/data/brandProfiles';
@@ -139,7 +137,7 @@ async function fetchPublicCollection(collectionName: string, maxPages = 20): Pro
     const url = `${baseEndpoint}?${qs.toString()}`;
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
+    const timeout = setTimeout(() => controller.abort(), 3500);
     try {
       const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timeout);
@@ -163,41 +161,27 @@ async function fetchPublicCollection(collectionName: string, maxPages = 20): Pro
   return docs;
 }
 
-async function fetchPublicCollectionsViaSdk(): Promise<{
+async function fetchPublicCollectionsViaRest(): Promise<{
   products: any[];
   articles: any[];
   seoPages: any[];
   brands: any[];
 }> {
-  const app = getApps().length === 0 ? initializeApp(firebaseConfigJson as any) : getApp();
-  let db: ReturnType<typeof getFirestore>;
-  try {
-    db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, DATABASE_ID);
-  } catch {
-    db = getFirestore(app, DATABASE_ID);
-  }
-
-  const readCol = async (name: string) => {
+  const safeFetch = async (name: string) => {
     try {
-      const snap = await getDocs(collection(db, name));
-      return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    } catch (e: any) {
-      console.warn(`[Prerender SEO] SDK read failed for ${name}:`, e?.message || e);
+      return await fetchPublicCollection(name, 5);
+    } catch {
       return [];
     }
   };
 
-  try {
-    const [products, articles, seoPages, brands] = await Promise.all([
-      readCol('products'),
-      readCol('educational_articles'),
-      readCol('seo_pages'),
-      readCol('brands')
-    ]);
-    return { products, articles, seoPages, brands };
-  } finally {
-    await terminate(db).catch(() => {});
-  }
+  const [products, articles, seoPages, brands] = await Promise.all([
+    safeFetch('products'),
+    safeFetch('educational_articles'),
+    safeFetch('seo_pages'),
+    safeFetch('brands'),
+  ]);
+  return { products, articles, seoPages, brands };
 }
 
 /**
@@ -392,14 +376,14 @@ async function main() {
   let liveBrands: any[] = [];
 
   try {
-    const sdkData = await fetchPublicCollectionsViaSdk().catch((e) => {
-      console.warn('[Prerender SEO] Firestore SDK fetch skipped (offline/sandbox):', e?.message || e);
+    const restData = await fetchPublicCollectionsViaRest().catch((e) => {
+      console.warn('[Prerender SEO] Firestore REST fetch skipped (offline/sandbox):', e?.message || e);
       return { products: [], articles: [], seoPages: [], brands: [] };
     });
-    liveProducts = sdkData.products;
-    liveArticles = sdkData.articles;
-    liveSeoPages = sdkData.seoPages;
-    liveBrands = sdkData.brands;
+    liveProducts = restData.products;
+    liveArticles = restData.articles;
+    liveSeoPages = restData.seoPages;
+    liveBrands = restData.brands;
   } catch (err: any) {
     console.warn('[Prerender SEO] Firestore fetch skipped (offline/sandbox):', err?.message || err);
   }
@@ -880,7 +864,11 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  console.error('[Prerender SEO] Unexpected error:', err);
-  // Never fail the build because of optional live metadata prerender
-});
+main()
+  .catch((err) => {
+    console.error('[Prerender SEO] Unexpected error:', err);
+    // Never fail the build because of optional live metadata prerender
+  })
+  .finally(() => {
+    process.exit(0);
+  });

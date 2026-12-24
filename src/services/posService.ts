@@ -1745,6 +1745,13 @@ export const posService = {
         slackNotificationService.notifyNewOrder(committedOrder).catch(console.warn);
       }).catch(() => {});
 
+      // Record anonymized delivery area for POS delivery orders
+      if (customerAddress && customerAddress.trim()) {
+        import('./deliveryMapService').then(({ deliveryMapService }) => {
+          deliveryMapService.recordOrderDeliveryArea(committedOrder.address).catch(() => {});
+        }).catch(() => {});
+      }
+
       return {
         success: true,
         order: committedOrder,
@@ -1919,6 +1926,13 @@ export const posService = {
     import('./slackNotificationService').then(({ slackNotificationService }) => {
       slackNotificationService.notifyNewOrder(newOrder).catch(console.warn);
     });
+
+    // Update anonymized delivery map count for staff-created orders
+    if (newOrder.address) {
+      import('./deliveryMapService').then(({ deliveryMapService }) => {
+        deliveryMapService.recordOrderDeliveryArea(newOrder.address).catch(() => {});
+      });
+    }
 
     return newOrder;
   },

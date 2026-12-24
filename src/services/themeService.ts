@@ -88,6 +88,41 @@ export const DEFAULT_GLOBAL_THEME: GlobalThemeSettings = {
   footerColumns: DEFAULT_FOOTER_COLUMNS,
 };
 
+export const LEGACY_DEFAULT_STORE_ADDRESSES = new Set([
+  'banani road 11, dhaka, bangladesh',
+  'banani road 11, dhaka 1213, bangladesh',
+]);
+
+export function isLegacyDefaultAddress(addr?: string | null): boolean {
+  if (!addr) return true;
+  return LEGACY_DEFAULT_STORE_ADDRESSES.has(addr.trim().toLowerCase());
+}
+
+/**
+ * Resolves the authoritative store address prioritizing the user's saved Theme Editor address
+ * (and connected GMB address) over stale hardcoded fallback defaults.
+ */
+export function resolveEffectiveStoreAddress(
+  pageAddress: string | undefined,
+  globalTheme?: GlobalThemeSettings | null,
+  gmbAddress?: string | null
+): string {
+  const cleanPage = (pageAddress || '').trim();
+  const cleanGlobal = (globalTheme?.contactAddress || '').trim();
+  const cleanGmb = (gmbAddress || '').trim();
+
+  if (cleanPage && !isLegacyDefaultAddress(cleanPage)) {
+    return cleanPage;
+  }
+  if (cleanGlobal && !isLegacyDefaultAddress(cleanGlobal)) {
+    return cleanGlobal;
+  }
+  if (cleanGmb && !isLegacyDefaultAddress(cleanGmb)) {
+    return cleanGmb;
+  }
+  return cleanGlobal || cleanPage || cleanGmb || DEFAULT_GLOBAL_THEME.contactAddress || 'Dhaka, Bangladesh';
+}
+
 export const DEFAULT_HOME_THEME: HomeThemeSettings = {
   sectionOrder: [
     'hero',
@@ -98,7 +133,8 @@ export const DEFAULT_HOME_THEME: HomeThemeSettings = {
     'googleReviews',
     'sharedJourney',
     'reachReliability',
-    'communityLive'
+    'communityLive',
+    'storeLocationMap'
   ],
   hero: {
     enabled: true,
@@ -351,6 +387,21 @@ export const DEFAULT_HOME_THEME: HomeThemeSettings = {
     writeReviewUrl: 'https://g.page/r/CaiTn1_7AA34EAE/review',
     showBreakdown: true,
     maxReviews: 8
+  },
+  storeLocationMap: {
+    enabled: true,
+    subtitle: 'Visit Our Store',
+    title: 'Find Korean Skin Food BD on Google Maps',
+    description: 'Visit our official Korean Skin Food store in Dhaka or open directions directly in Google Maps.',
+    embedUrl:
+      'https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3651.5241886894337!2d90.42494457602338!3d23.764341188239104!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x3755c7809296c737%3A0xf80d00fb5f9f93a8!2sKorean%20Skin%20Food!5e0!3m2!1sen!2sbd!4v1798040198911!5m2!1sen!2sbd',
+    pinSourceMode: 'auto_and_manual',
+    shopPinLabel: 'Korean Skin Food BD',
+    shopHoursText: 'Open Daily · 10:00 AM – 8:00 PM',
+    syncWithGmb: true,
+    shopLat: 23.7643412,
+    shopLng: 90.4249446,
+    manualCustomerPins: []
   }
 };
 
@@ -1264,6 +1315,9 @@ class ThemeService {
         baseOrder.push('googleReviews');
       }
     }
+    if (!baseOrder.includes('storeLocationMap')) {
+      baseOrder.push('storeLocationMap');
+    }
 
     return {
       ...theme,
@@ -1280,6 +1334,13 @@ class ThemeService {
         ...DEFAULT_HOME_THEME.communityLive,
         ...(theme.communityLive || {}),
         reels: updatedReels.length > 0 ? updatedReels : defaultReels
+      },
+      storeLocationMap: {
+        ...DEFAULT_HOME_THEME.storeLocationMap,
+        ...(theme.storeLocationMap || {}),
+        manualCustomerPins: Array.isArray(theme.storeLocationMap?.manualCustomerPins)
+          ? theme.storeLocationMap.manualCustomerPins
+          : []
       }
     };
   }
@@ -1529,6 +1590,74 @@ class ThemeService {
       await setDoc(docRef, sanitizeForFirestore(updated), { merge: true });
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'site_settings/theme_global', false);
+    }
+  }
+
+  /**
+   * Synchronizes the authoritative store address, coordinates, and GMB profile metadata
+   * across Global Theme, Home Map Section, Contact/Legal pages, and Invoice settings.
+   */
+  public async syncStoreLocationAcrossThemes(params: {
+    address?: string;
+    latitude?: number;
+    longitude?: number;
+    placeId?: string;
+    googleMapsUrl?: string;
+    phoneNumber?: string;
+    overwriteAllPages?: boolean;
+  }): Promise<void> {
+    const cleanAddr = (params.address || '').trim();
+    const nextGlobal: GlobalThemeSettings = {
+      ...this.currentGlobalTheme,
+      ...(cleanAddr ? { contactAddress: cleanAddr } : {}),
+      ...(typeof params.latitude === 'number' && Number.isFinite(params.latitude) ? { storeLatitude: params.latitude } : {}),
+      ...(typeof params.longitude === 'number' && Number.isFinite(params.longitude) ? { storeLongitude: params.longitude } : {}),
+      ...(params.placeId ? { googleBusinessPlaceId: params.placeId } : {}),
+      ...(params.googleMapsUrl ? { googleMapsUrl: params.googleMapsUrl } : {}),
+      ...(params.phoneNumber && !this.currentGlobalTheme.contactPhone ? { contactPhone: params.phoneNumber } : {}),
+    };
+    await this.saveGlobalTheme(nextGlobal);
+
+    // Sync Home Map coordinates when available
+    if (
+      (typeof params.latitude === 'number' && Number.isFinite(params.latitude)) ||
+      (typeof params.longitude === 'number' && Number.isFinite(params.longitude))
+    ) {
+      const nextHome: HomeThemeSettings = {
+        ...this.currentTheme,
+        storeLocationMap: {
+          ...DEFAULT_HOME_THEME.storeLocationMap,
+          ...(this.currentTheme.storeLocationMap || {}),
+          ...(typeof params.latitude === 'number' && Number.isFinite(params.latitude) ? { shopLat: params.latitude } : {}),
+          ...(typeof params.longitude === 'number' && Number.isFinite(params.longitude) ? { shopLng: params.longitude } : {}),
+        }
+      };
+      await this.saveHomeTheme(nextHome);
+    }
+
+    // Propagate saved store address to Contact, Privacy, Terms, and Invoice if requested or still legacy default
+    if (cleanAddr) {
+      const shouldUpdate = (existing?: string) => Boolean(params.overwriteAllPages || isLegacyDefaultAddress(existing));
+      const nextPages: PagesThemeSettings = {
+        ...this.currentPagesTheme,
+        contact: shouldUpdate(this.currentPagesTheme.contact?.locationAddress)
+          ? { ...this.currentPagesTheme.contact, locationAddress: cleanAddr }
+          : this.currentPagesTheme.contact,
+        privacy: shouldUpdate(this.currentPagesTheme.privacy?.contactAddress)
+          ? { ...this.currentPagesTheme.privacy, contactAddress: cleanAddr }
+          : this.currentPagesTheme.privacy,
+        terms: shouldUpdate(this.currentPagesTheme.terms?.contactAddress)
+          ? { ...this.currentPagesTheme.terms, contactAddress: cleanAddr }
+          : this.currentPagesTheme.terms,
+      };
+      await this.savePagesTheme(nextPages);
+
+      if (shouldUpdate(this.currentInvoiceTheme?.storeAddress)) {
+        await this.saveInvoiceTheme({
+          ...this.currentInvoiceTheme,
+          storeAddress: cleanAddr,
+        });
+      }
     }
   }
 

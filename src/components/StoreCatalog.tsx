@@ -19,12 +19,22 @@ import {
   Eye, Share2, Clock, Calendar, Filter, Tag, Camera, Maximize2, ZoomIn, Youtube
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { formatCompactNumber } from './AdminSocial';
 import { StoreCatalogSkeleton } from './Skeletons';
 import { ProductCard } from './ProductCard';
 import { ProductQuickViewModal } from './ProductQuickViewModal';
 import { GoogleBusinessReviewsSection } from './GoogleBusinessReviewsSection';
 import { analytics } from '../services/analyticsService';
+
+const StoreLocationMapSection = React.lazy(() =>
+  import('./StoreLocationMapSection').then((m) => ({ default: m.StoreLocationMapSection }))
+);
+
+const formatCompactNumber = (num?: number) => {
+  if (num === undefined || num === null || isNaN(num)) return '0';
+  if (num >= 1000000) return (num / 1000000).toFixed(1) + 'M';
+  if (num >= 1000) return (num / 1000).toFixed(1) + 'K';
+  return num.toString();
+};
 import { getRetailPrice } from '../utils/pricing';
 import { SeoHead } from './SeoHead';
 import { buildHomepageSeo } from '../services/seoService';
@@ -2052,6 +2062,16 @@ const BrandLogoWordmark: React.FC<{ brandName: string }> = ({ brandName }) => {
         return renderReachReliabilitySection();
       case 'communityLive':
         return renderCommunityLiveSection();
+      case 'storeLocationMap':
+        return (
+          <React.Suspense
+            fallback={
+              <div className="w-full h-[65vh] min-h-[420px] sm:h-[70vh] lg:h-[560px] bg-slate-100 animate-pulse" />
+            }
+          >
+            <StoreLocationMapSection theme={theme.storeLocationMap} />
+          </React.Suspense>
+        );
       default:
         return null;
     }
@@ -2086,6 +2106,13 @@ const BrandLogoWordmark: React.FC<{ brandName: string }> = ({ brandName }) => {
         if (secKey === 'featureIcons') {
           return (
             <div key="featureIcons-wrapper" className="w-full -mt-10 md:-mt-12">
+              {content}
+            </div>
+          );
+        }
+        if (secKey === 'storeLocationMap') {
+          return (
+            <div key="storeLocationMap-wrapper" className="w-full -mb-12">
               {content}
             </div>
           );

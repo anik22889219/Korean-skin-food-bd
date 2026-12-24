@@ -17,6 +17,8 @@ import { MediaLibraryModal } from './MediaLibraryModal';
 import { FooterLinkManager } from './themeEditor/FooterLinkManager';
 import { PagesThemeEditors } from './themeEditor/PagesThemeEditors';
 import { InvoiceThemeEditor } from './themeEditor/InvoiceThemeEditor';
+import { GlobalLocationGmbSyncCard } from './themeEditor/GlobalLocationGmbSyncCard';
+import { StoreLocationMapEditor } from './themeEditor/StoreLocationMapEditor';
 import { 
   Palette, Layout, Home, Info, ShoppingBag, Phone, Save, Globe, Type,
   RotateCcw, Eye, ArrowUp, ArrowDown, EyeOff, Check, Image as ImageIcon,
@@ -108,7 +110,8 @@ const SECTION_LABELS: Record<SectionKey, { name: string; desc: string }> = {
   validatedFormulations: { name: 'Validated Formulations Grid', desc: 'Precision science product collection grid' },
   sharedJourney: { name: 'Shared Journey of Radiance (Community)', desc: '4-column community photo gallery' },
   reachReliability: { name: 'Reach & Reliability (Bridging Continents)', desc: 'Transit statistics and South Korea operations photos' },
-  communityLive: { name: 'Community Live (YouTube Channel Shorts)', desc: 'Auto-synced YouTube Shorts carousel speed, visibility, and live video list' }
+  communityLive: { name: 'Community Live (YouTube Channel Shorts)', desc: 'Auto-synced YouTube Shorts carousel speed, visibility, and live video list' },
+  storeLocationMap: { name: 'Store & Customer Delivery Map (Above Footer)', desc: 'Interactive Google Map pinning your GMB shop location & anonymized customer delivery areas' }
 };
 
 const COLOR_PRESETS = [
@@ -329,6 +332,16 @@ export const AdminThemeEditor: React.FC = () => {
     setSaveSuccess(false);
     try {
       await themeService.saveGlobalTheme(globalTheme);
+      // Keep store address, coordinates & GMB metadata synchronized across site pages & map
+      if (globalTheme.contactAddress?.trim()) {
+        await themeService.syncStoreLocationAcrossThemes({
+          address: globalTheme.contactAddress.trim(),
+          latitude: globalTheme.storeLatitude,
+          longitude: globalTheme.storeLongitude,
+          placeId: globalTheme.googleBusinessPlaceId,
+          googleMapsUrl: globalTheme.googleMapsUrl,
+        });
+      }
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 3000);
     } catch (err) {
@@ -1434,6 +1447,12 @@ export const AdminThemeEditor: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* 6.5. Store Location & Google Business Profile (GMB) Sync */}
+            <GlobalLocationGmbSyncCard
+              globalTheme={globalTheme}
+              onChange={(updater) => setGlobalTheme(updater)}
+            />
 
             {/* 7. Dynamic Footer Links & Column Manager */}
             <FooterLinkManager
@@ -3435,6 +3454,19 @@ export const AdminThemeEditor: React.FC = () => {
                 </div>
               )}
             </div>
+
+            {/* 11. STORE LOCATION & CUSTOMER DELIVERY MAP (ABOVE FOOTER) */}
+            <StoreLocationMapEditor
+              section={theme.storeLocationMap}
+              globalTheme={globalTheme}
+              isExpanded={expandedSection === 'storeLocationMap'}
+              onToggleExpand={() =>
+                setExpandedSection(expandedSection === 'storeLocationMap' ? null : 'storeLocationMap')
+              }
+              onChange={(nextMap) =>
+                setTheme((prev) => ({ ...prev, storeLocationMap: nextMap }))
+              }
+            />
 
           </div>
         </div>

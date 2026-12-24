@@ -6,18 +6,27 @@ import {
 } from 'lucide-react';
 import { SeoHead } from './SeoHead';
 import { buildStaticPageSeo } from '../services/seoService';
-import { themeService, DEFAULT_PAGES_THEME } from '../services/themeService';
-import { ContactPageThemeSettings } from '../types/theme';
+import { themeService, DEFAULT_PAGES_THEME, DEFAULT_GLOBAL_THEME, resolveEffectiveStoreAddress } from '../services/themeService';
+import { ContactPageThemeSettings, GlobalThemeSettings } from '../types/theme';
 
 export const ContactUs: React.FC = () => {
   const [contactTheme, setContactTheme] = useState<ContactPageThemeSettings>(() => themeService.getPagesTheme().contact || DEFAULT_PAGES_THEME.contact);
+  const [globalTheme, setGlobalTheme] = useState<GlobalThemeSettings>(() => themeService.getGlobalTheme() || DEFAULT_GLOBAL_THEME);
 
   useEffect(() => {
     const unsub = themeService.subscribePages((pt) => {
       setContactTheme(pt.contact || DEFAULT_PAGES_THEME.contact);
     });
-    return () => unsub();
+    const unsubGlobal = themeService.subscribeGlobal((gt) => {
+      setGlobalTheme(gt);
+    });
+    return () => {
+      unsub();
+      unsubGlobal();
+    };
   }, []);
+
+  const effectiveLocationAddress = resolveEffectiveStoreAddress(contactTheme.locationAddress, globalTheme);
 
   // Form State
   const [formData, setFormData] = useState({
@@ -117,7 +126,7 @@ export const ContactUs: React.FC = () => {
                 </div>
                 <div>
                   <span className="block text-[10px] text-slate-500 font-bold uppercase tracking-wider">{contactTheme.locationLabel}</span>
-                  <span className="text-xs font-extrabold">{contactTheme.locationAddress}</span>
+                  <span className="text-xs font-extrabold">{effectiveLocationAddress}</span>
                 </div>
               </div>
             </div>

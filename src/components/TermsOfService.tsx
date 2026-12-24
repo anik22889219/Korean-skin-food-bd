@@ -7,18 +7,27 @@ import {
 } from 'lucide-react';
 import { SeoHead } from './SeoHead';
 import { buildStaticPageSeo } from '../services/seoService';
-import { themeService, DEFAULT_PAGES_THEME } from '../services/themeService';
-import { TermsPageThemeSettings } from '../types/theme';
+import { themeService, DEFAULT_PAGES_THEME, resolveEffectiveStoreAddress } from '../services/themeService';
+import { TermsPageThemeSettings, GlobalThemeSettings } from '../types/theme';
 
 export const TermsOfService: React.FC = () => {
   const [termsTheme, setTermsTheme] = useState<TermsPageThemeSettings>(() => themeService.getPagesTheme().terms || DEFAULT_PAGES_THEME.terms);
+  const [globalTheme, setGlobalTheme] = useState<GlobalThemeSettings>(() => themeService.getGlobalTheme());
 
   useEffect(() => {
     const unsub = themeService.subscribePages((pt) => {
       setTermsTheme(pt.terms || DEFAULT_PAGES_THEME.terms);
     });
-    return () => unsub();
+    const unsubGlobal = themeService.subscribeGlobal((gt) => {
+      setGlobalTheme(gt);
+    });
+    return () => {
+      unsub();
+      unsubGlobal();
+    };
   }, []);
+
+  const effectiveAddress = resolveEffectiveStoreAddress(termsTheme.contactAddress, globalTheme);
 
   const termsSeo = React.useMemo(() => buildStaticPageSeo(
     `${termsTheme.title} - Store Policies & Authenticity Terms`,
@@ -201,7 +210,7 @@ export const TermsOfService: React.FC = () => {
                       </div>
                       <div>
                         <span className="block text-[10px] text-slate-500 uppercase tracking-wider font-bold">Store &amp; Office</span>
-                        <span className="text-gray-900 font-bold">{termsTheme.contactAddress}</span>
+                        <span className="text-gray-900 font-bold">{effectiveAddress}</span>
                       </div>
                     </div>
                   </div>
