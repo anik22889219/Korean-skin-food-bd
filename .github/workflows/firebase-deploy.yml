@@ -4,10 +4,24 @@ on:
   push:
     branches:
       - main
+      - fix/firebase-hosting-ci
+  workflow_call:
+    secrets:
+      FIREBASE_SERVICE_ACCOUNT:
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firebase-hosting-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build_and_deploy:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/firebase-hosting-ci'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -15,28 +29,40 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: 'npm'
+          node-version: '22'
+          cache: npm
 
       - name: Install Dependencies
-        run: npm install --legacy-peer-deps
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
 
       - name: Build Project
+        env:
+          SITE_URL: https://koreanskinfood.com
+          VITE_SITE_URL: https://koreanskinfood.com
         run: npm run build
 
+      - name: Prepare static Hosting artifact
+        run: |
+          rm -f dist/server.cjs dist/server.cjs.map
+          test -s dist/index.html
+          test -s dist/sitemap.xml
+          test -d dist/assets
+
+      - name: Check existing Firebase service account
+        env:
+          HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+        run: |
+          if [ "$HAS_SA" != "true" ]; then
+            echo "::error::Missing existing FIREBASE_SERVICE_ACCOUNT secret."
+            exit 1
+          fi
+
       - name: Deploy to Firebase Hosting (via Service Account)
-        if: "${{ env.HAS_SA == 'true' }}"
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
-          repoToken: '${{ secrets.GITHUB_TOKEN }}'
           firebaseServiceAccount: '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}'
-          channelId: live
+          firebaseToolsVersion: '16.0.1'
+          channelId: '${{ github.ref == ''refs/heads/main'' && ''live'' || ''ci-fix-preview'' }}'
           projectId: gen-lang-client-0633897500
-        env:
-          HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' && secrets.FIREBASE_TOKEN == '' }}
-
-      - name: Deploy to Firebase Hosting (via Firebase CLI Token)
-        if: "${{ env.HAS_TOKEN == 'true' }}"
-        run: npx -y firebase-tools deploy --only hosting --project gen-lang-client-0633897500 --token "${{ secrets.FIREBASE_TOKEN }}"
-        env:
-          HAS_TOKEN: ${{ secrets.FIREBASE_TOKEN != '' }}
+          expires: 1d
+          disableComment: true
