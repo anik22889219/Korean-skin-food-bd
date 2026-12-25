@@ -123,42 +123,64 @@ function decodeFirestoreDocument(docObj: any): Record<string, any> {
   return decoded;
 }
 
-async function fetchPublicCollection(collectionName: string, maxPages = 20): Promise<any[]> {
+const PRODUCT_SEO_FIELDS = [
+  'id', 'name', 'brand', 'ml', 'seoSlug', 'seoTitle', 'metaTitle', 'metaDescription',
+  'description', 'price', 'retailPrice', 'discountPrice', 'discountRetailPrice',
+  'stock', 'ogImage', 'image', 'images', 'ogImageAlt', 'imageAltText', 'altText',
+  'sku', 'barcode', 'category', 'noindex', 'updated_at', 'isDeleted', 'deleted', 'status',
+];
+
+const REQUIRE_LIVE_CATALOG = process.env.CI === 'true' || process.env.REQUIRE_LIVE_CATALOG === 'true';
+
+async function fetchPublicCollection(collectionName: string, maxPages = 30): Promise<any[]> {
   const docs: any[] = [];
   let pageToken = '';
+  let useApiKey = false;
   const baseEndpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     PROJECT_ID
   )}/databases/${encodeURIComponent(DATABASE_ID)}/documents/${encodeURIComponent(collectionName)}`;
 
   for (let page = 0; page < maxPages; page++) {
-    const qs = new URLSearchParams({ pageSize: '300' });
-    if (API_KEY) qs.set('key', API_KEY);
-    if (pageToken) qs.set('pageToken', pageToken);
-    const url = `${baseEndpoint}?${qs.toString()}`;
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3500);
-    try {
-      const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeout);
-      if (!res.ok) {
-        const bodyText = await res.text().catch(() => '');
-        throw new Error(`HTTP ${res.status} fetching ${collectionName}: ${bodyText.slice(0, 200)}`);
+    let json: any;
+    let lastError = 'unknown error';
+    // Anonymous public reads are governed by Firestore Rules. Use the existing
+    // web API key only if the endpoint requires it; do not use admin credentials.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const qs = new URLSearchParams({ pageSize: '300' });
+      if (useApiKey && API_KEY) qs.set('key', API_KEY);
+      if (pageToken) qs.set('pageToken', pageToken);
+      if (collectionName === 'products') {
+        for (const field of PRODUCT_SEO_FIELDS) qs.append('mask.fieldPaths', field);
       }
-      const json: any = await res.json();
-      if (Array.isArray(json.documents)) {
-        for (const d of json.documents) {
-          docs.push(decodeFirestoreDocument(d));
+      try {
+        const res = await fetch(`${baseEndpoint}?${qs.toString()}`, {
+          signal: AbortSignal.timeout(20000),
+        });
+        if (res.ok) {
+          json = await res.json();
+          break;
         }
+        const errorBody: any = await res.json().catch(() => ({}));
+        const reason = String(errorBody?.error?.status || '').replace(/[^A-Z_]/g, '');
+        lastError = `HTTP ${res.status} ${reason}`;
+        if (!useApiKey && API_KEY && [400, 401, 403].includes(res.status) && !pageToken) {
+          useApiKey = true;
+          continue;
+        }
+        if (res.status !== 429 && res.status < 500) break;
+      } catch (err: any) {
+        lastError = String(err?.name || 'FetchError').replace(/[^A-Za-z_]/g, '');
       }
-      if (!json.nextPageToken) break;
-      pageToken = json.nextPageToken;
-    } catch (err) {
-      clearTimeout(timeout);
-      throw err;
+      await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
     }
+    if (!json) throw new Error(`${collectionName}: ${lastError} (page ${page + 1})`);
+    if (Array.isArray(json.documents)) {
+      for (const d of json.documents) docs.push(decodeFirestoreDocument(d));
+    }
+    if (!json.nextPageToken) return docs;
+    pageToken = json.nextPageToken;
   }
-  return docs;
+  throw new Error(`${collectionName}: pagination limit reached; refusing incomplete catalog`);
 }
 
 async function fetchPublicCollectionsViaRest(): Promise<{
@@ -169,8 +191,12 @@ async function fetchPublicCollectionsViaRest(): Promise<{
 }> {
   const safeFetch = async (name: string) => {
     try {
-      return await fetchPublicCollection(name, 5);
-    } catch {
+      const data = await fetchPublicCollection(name);
+      console.log(`[Prerender SEO] ${name}: ${data.length} live documents`);
+      return data;
+    } catch (err: any) {
+      console.warn(`[Prerender SEO] ${name} fetch failed: ${err?.message || 'unknown error'}`);
+      if (name === 'products' && REQUIRE_LIVE_CATALOG) throw err;
       return [];
     }
   };
@@ -363,6 +389,7 @@ async function main() {
   const distDir = path.resolve(process.cwd(), 'dist');
   const indexHtmlPath = path.join(distDir, 'index.html');
   if (!fs.existsSync(indexHtmlPath)) {
+    if (REQUIRE_LIVE_CATALOG) throw new Error('dist/index.html missing');
     console.warn('[Prerender SEO] dist/index.html not found, skipping prerender.');
     return;
   }
@@ -386,6 +413,10 @@ async function main() {
     liveBrands = restData.brands;
   } catch (err: any) {
     console.warn('[Prerender SEO] Firestore fetch skipped (offline/sandbox):', err?.message || err);
+  }
+
+  if (REQUIRE_LIVE_CATALOG && liveProducts.length === 0) {
+    throw new Error('Live Firestore product catalog is unavailable; blocking an incomplete Hosting deployment.');
   }
 
   // Build lookup map of seo_pages overrides by normalized docId
@@ -867,8 +898,5 @@ async function main() {
 main()
   .catch((err) => {
     console.error('[Prerender SEO] Unexpected error:', err);
-    // Never fail the build because of optional live metadata prerender
-  })
-  .finally(() => {
-    process.exit(0);
+    if (REQUIRE_LIVE_CATALOG) process.exitCode = 1;
   });
