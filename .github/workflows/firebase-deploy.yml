@@ -117,13 +117,46 @@ jobs:
           with urllib.request.urlopen(base + asset, timeout=30) as response:
               assert response.status == 200 and response.read(1), "Client bundle not reachable"
           product_pages = sorted(pathlib.Path("dist/product").rglob("*.html"))
-          assert product_pages, "No prerendered product pages"
-          page = product_pages[0]
-          route = "/" + page.relative_to("dist").as_posix()
-          route = route.removesuffix("/index.html") if route.endswith("/index.html") else route.removesuffix(".html")
-          with urllib.request.urlopen(base + urllib.parse.quote(route), timeout=30) as response:
-              product = response.read().decode()
-          assert re.search(r'<meta[^>]+property="og:title"[^>]+>', product), "Missing product share title"
-          assert product != home, "Product page fell back to homepage HTML"
-          print("Smoke checks passed: homepage, contact, client asset, sitemap origin, product share metadata.")
+          assert len(product_pages) >= 10, "Insufficient prerendered product pages"
+          from html.parser import HTMLParser
+          class MetaParser(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.meta = {}
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  if tag == "meta" and a.get("property") in ("og:title", "og:image", "og:url"):
+                      self.meta[a["property"]] = a.get("content", "")
+          def read_meta(html):
+              p = MetaParser()
+              p.feed(html)
+              return p.meta
+          home_meta = read_meta(home)
+          candidates = []
+          seen = set()
+          fallback_count = 0
+          for page in product_pages:
+              meta = read_meta(page.read_text())
+              assert all(meta.get(k) for k in ("og:title", "og:image", "og:url")), "Incomplete prerendered product metadata"
+              if meta["og:image"] == home_meta.get("og:image") or meta["og:image"].endswith("/og-banner.jpg"):
+                  fallback_count += 1
+                  continue
+              if meta["og:image"] in seen:
+                  continue
+              seen.add(meta["og:image"])
+              candidates.append((page, meta))
+          assert len(candidates) >= 3, "Too few distinct product share images"
+          indexes = sorted(set(round(i * (len(candidates) - 1) / 4) for i in range(5)))
+          for idx in indexes:
+              page, expected = candidates[idx]
+              route = "/" + page.relative_to("dist").as_posix()
+              route = route.removesuffix("/index.html") if route.endswith("/index.html") else route.removesuffix(".html")
+              request = urllib.request.Request(base + urllib.parse.quote(route), headers={"User-Agent": "facebookexternalhit/1.1"})
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  actual = read_meta(response.read().decode())
+              assert actual == expected, "Crawler share metadata mismatch for " + route
+              assert actual.get("og:title") != home_meta.get("og:title"), "Product uses homepage title"
+              print("Product crawler check passed:", route)
+          print(f"Catalog metadata: {len(product_pages)} HTML files, {len(candidates)} distinct images, {fallback_count} files using default image.")
+          print("Smoke checks passed: homepage, contact, client asset, sitemap origin, multiple product share metadata.")
           PY

@@ -130,6 +130,11 @@ const PRODUCT_SEO_FIELDS = [
   'sku', 'barcode', 'category', 'noindex', 'updated_at', 'isDeleted', 'deleted', 'status',
 ];
 
+const SEO_OVERRIDE_FIELDS = [
+  'id', 'path', 'metaTitle', 'metaDescription', 'ogImage', 'ogImageAlt',
+  'canonicalUrl', 'ogType', 'noindex',
+];
+
 const CATALOG_READ_TOKEN = process.env.FIRESTORE_CATALOG_READ_TOKEN || '';
 const REQUIRE_LIVE_CATALOG = process.env.CI === 'true' || process.env.REQUIRE_LIVE_CATALOG === 'true';
 
@@ -151,9 +156,8 @@ async function fetchPublicCollection(collectionName: string, maxPages = 30): Pro
       const qs = new URLSearchParams({ pageSize: '300' });
       if (useApiKey && API_KEY) qs.set('key', API_KEY);
       if (pageToken) qs.set('pageToken', pageToken);
-      if (collectionName === 'products') {
-        for (const field of PRODUCT_SEO_FIELDS) qs.append('mask.fieldPaths', field);
-      }
+      const fields = collectionName === 'products' ? PRODUCT_SEO_FIELDS : collectionName === 'seo_pages' ? SEO_OVERRIDE_FIELDS : [];
+      for (const field of fields) qs.append('mask.fieldPaths', field);
       try {
         const res = await fetch(`${baseEndpoint}?${qs.toString()}`, {
           signal: AbortSignal.timeout(20000),
@@ -166,7 +170,7 @@ async function fetchPublicCollection(collectionName: string, maxPages = 30): Pro
         const errorBody: any = await res.json().catch(() => ({}));
         const reason = String(errorBody?.error?.status || '').replace(/[^A-Z_]/g, '');
         lastError = `HTTP ${res.status} ${reason}`;
-        if (!useCatalogToken && collectionName === 'products' && CATALOG_READ_TOKEN && [401, 403].includes(res.status) && !pageToken) {
+        if (!useCatalogToken && ['products', 'seo_pages'].includes(collectionName) && CATALOG_READ_TOKEN && [401, 403].includes(res.status) && !pageToken) {
           useCatalogToken = true;
           useApiKey = false;
           continue;
