@@ -130,12 +130,14 @@ const PRODUCT_SEO_FIELDS = [
   'sku', 'barcode', 'category', 'noindex', 'updated_at', 'isDeleted', 'deleted', 'status',
 ];
 
+const CATALOG_READ_TOKEN = process.env.FIRESTORE_CATALOG_READ_TOKEN || '';
 const REQUIRE_LIVE_CATALOG = process.env.CI === 'true' || process.env.REQUIRE_LIVE_CATALOG === 'true';
 
 async function fetchPublicCollection(collectionName: string, maxPages = 30): Promise<any[]> {
   const docs: any[] = [];
   let pageToken = '';
   let useApiKey = false;
+  let useCatalogToken = false;
   const baseEndpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     PROJECT_ID
   )}/databases/${encodeURIComponent(DATABASE_ID)}/documents/${encodeURIComponent(collectionName)}`;
@@ -155,6 +157,7 @@ async function fetchPublicCollection(collectionName: string, maxPages = 30): Pro
       try {
         const res = await fetch(`${baseEndpoint}?${qs.toString()}`, {
           signal: AbortSignal.timeout(20000),
+          ...(useCatalogToken ? { headers: { Authorization: `Bearer ${CATALOG_READ_TOKEN}` } } : {}),
         });
         if (res.ok) {
           json = await res.json();
@@ -163,7 +166,12 @@ async function fetchPublicCollection(collectionName: string, maxPages = 30): Pro
         const errorBody: any = await res.json().catch(() => ({}));
         const reason = String(errorBody?.error?.status || '').replace(/[^A-Z_]/g, '');
         lastError = `HTTP ${res.status} ${reason}`;
-        if (!useApiKey && API_KEY && [400, 401, 403].includes(res.status) && !pageToken) {
+        if (!useCatalogToken && collectionName === 'products' && CATALOG_READ_TOKEN && [401, 403].includes(res.status) && !pageToken) {
+          useCatalogToken = true;
+          useApiKey = false;
+          continue;
+        }
+        if (!useCatalogToken && !useApiKey && API_KEY && [400, 401, 403].includes(res.status) && !pageToken) {
           useApiKey = true;
           continue;
         }

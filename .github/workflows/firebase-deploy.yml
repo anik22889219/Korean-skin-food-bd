@@ -39,7 +39,31 @@ jobs:
         env:
           SITE_URL: https://koreanskinfood.com
           VITE_SITE_URL: https://koreanskinfood.com
-        run: npm run build
+        run: |
+          npx --no-install tsx scripts/generate-static-feeds.ts
+          npx --no-install tsx scripts/build-production.ts
+
+      - name: Authenticate existing service account for catalog
+        id: catalog_auth
+        uses: google-github-actions/auth@v3
+        with:
+          credentials_json: '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}'
+          create_credentials_file: true
+          export_environment_variables: false
+
+      - name: Prerender catalog metadata
+        env:
+          SITE_URL: https://koreanskinfood.com
+          VITE_SITE_URL: https://koreanskinfood.com
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.catalog_auth.outputs.credentials_file_path }}
+        run: |
+          set -euo pipefail
+          token="$(gcloud auth application-default print-access-token --scopes=https://www.googleapis.com/auth/datastore)"
+          echo "::add-mask::$token"
+          rm -f "$GOOGLE_APPLICATION_CREDENTIALS"
+          unset GOOGLE_APPLICATION_CREDENTIALS
+          FIRESTORE_CATALOG_READ_TOKEN="$token" npx --no-install tsx scripts/prerender-seo-pages.ts
+          unset token
 
       - name: Prepare static Hosting artifact
         run: |
