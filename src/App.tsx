@@ -30,6 +30,7 @@ const Login = lazyNamed(() => import('./components/Login'), 'Login');
 const Profile = lazyNamed(() => import('./components/Profile'), 'Profile');
 const WholesaleProfilePage = lazyNamed(() => import('./components/WholesaleProfilePage'), 'WholesaleProfilePage');
 const WholesaleDashboard = lazyNamed(() => import('./components/WholesaleDashboard'), 'WholesaleDashboard');
+const BecomeAWholesalerPage = lazyNamed(() => import('./components/BecomeAWholesalerPage'), 'BecomeAWholesalerPage');
 const WholesaleCheckoutPage = lazyNamed(() => import('./components/WholesaleCheckoutPage'), 'WholesaleCheckoutPage');
 const CheckoutPage = lazyNamed(() => import('./components/CheckoutPage'), 'CheckoutPage');
 const ThankYouPage = lazyNamed(() => import('./components/ThankYouPage'), 'ThankYouPage');
@@ -204,6 +205,18 @@ const PosRegisterRouteWrapper: React.FC = () => {
   return <PosRegister onBack={() => navigate('/admin')} products={products} />;
 };
 
+// Smart entry route for /wholesale: approved wholesalers see dashboard, everyone else sees Become a Wholesaler
+const WholesaleEntryRoute: React.FC = () => {
+  const { user, profile, loading } = useAuth();
+  if (loading || (user && !profile)) {
+    return <RouteFallback />;
+  }
+  if (user && profile?.wholesaleAccess === true) {
+    return <WholesaleDashboard />;
+  }
+  return <BecomeAWholesalerPage />;
+};
+
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -245,6 +258,8 @@ export default function App() {
                     <Route path="checkout" element={<CheckoutPage />} />
                     <Route path="thank-you" element={<ThankYouPage />} />
                     <Route path="thank-you/:orderId" element={<ThankYouPage />} />
+                    <Route path="become-a-wholesaler" element={<BecomeAWholesalerPage />} />
+                    <Route path="wholesale" element={<WholesaleEntryRoute />} />
                     <Route path="wholesale/checkout" element={<WholesaleCheckoutPage />} />
                     <Route path="wholesale/cart" element={<WholesaleCheckoutPage />} />
                     <Route path="404" element={<NotFoundPage />} />
@@ -253,7 +268,6 @@ export default function App() {
                     <Route element={<ProtectedRoute />}>
                       <Route path="profile" element={<Profile />} />
                       <Route path="wholesale/profile" element={<WholesaleProfilePage />} />
-                      <Route path="wholesale" element={<WholesaleDashboard />} />
                     </Route>
 
                     {/* CREATOR SYSTEM ROUTES */}

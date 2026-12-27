@@ -1131,9 +1131,15 @@ export const AdminCreators: React.FC = () => {
           creator={selectedCreatorDetails}
           isOpen={Boolean(selectedCreatorDetails)}
           onClose={() => setSelectedCreatorDetails(null)}
-          onApprove={() => handleCreatorStatusChange(selectedCreatorDetails.creatorId, 'approved')}
-          onSuspend={() => handleCreatorStatusChange(selectedCreatorDetails.creatorId, 'suspended')}
-          onReactivate={() => handleCreatorStatusChange(selectedCreatorDetails.creatorId, 'pending')}
+          reels={reels}
+          auditLogs={auditLogs}
+          onUpdateStatus={async (creatorId, status) => {
+            await handleCreatorStatusChange(creatorId, status);
+            setSelectedCreatorDetails((prev) =>
+              prev && prev.creatorId === creatorId ? { ...prev, status } : prev
+            );
+          }}
+          onPreviewVideo={(url) => setPreviewVideoUrl(url)}
         />
       )}
     </div>

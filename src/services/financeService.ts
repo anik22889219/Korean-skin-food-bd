@@ -5,7 +5,7 @@ import {
   PaymentStatus, 
   Order 
 } from '../types';
-import { db, sanitizeForFirestore } from './firebase';
+import { auth, db, sanitizeForFirestore } from './firebase';
 import { authFetch } from './apiClient';
 import { 
   collection, 
@@ -112,45 +112,57 @@ let paymentTransactionsCache: PaymentTransaction[] = [];
 const financeSubscribers = new Set<(transactions: FinancialTransaction[]) => void>();
 const paymentSubscribers = new Set<(payments: PaymentTransaction[]) => void>();
 
-// Realtime listeners
-try {
-  const finQuery = query(collection(db, 'financial_transactions'), orderBy('createdAt', 'desc'), limit(500));
-  onSnapshot(finQuery, (snapshot) => {
-    const list: FinancialTransaction[] = [];
-    snapshot.forEach((docSnap) => {
-      list.push({ id: docSnap.id, ...docSnap.data() } as FinancialTransaction);
-    });
-    financialTransactionsCache = list;
-    financeSubscribers.forEach(cb => cb(list));
-  }, (err) => {
-    console.warn('[financeService] financial_transactions realtime notice:', err);
-  });
+// Lazy, auth-gated realtime listeners (avoids 1,000 reads at module import)
+let financeListenersStarted = false;
 
-  const payQuery = query(collection(db, 'payment_transactions'), orderBy('receivedAt', 'desc'), limit(500));
-  onSnapshot(payQuery, (snapshot) => {
-    const list: PaymentTransaction[] = [];
-    snapshot.forEach((docSnap) => {
-      list.push({ id: docSnap.id, ...docSnap.data() } as PaymentTransaction);
+function ensureFinanceListeners() {
+  if (financeListenersStarted || !auth.currentUser) return;
+  financeListenersStarted = true;
+  try {
+    const finQuery = query(collection(db, 'financial_transactions'), orderBy('createdAt', 'desc'), limit(150));
+    onSnapshot(finQuery, (snapshot) => {
+      const list: FinancialTransaction[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push({ id: docSnap.id, ...docSnap.data() } as FinancialTransaction);
+      });
+      financialTransactionsCache = list;
+      financeSubscribers.forEach(cb => cb(list));
+    }, (err) => {
+      financeListenersStarted = false;
+      console.warn('[financeService] financial_transactions realtime notice:', err?.code || err?.message || err);
     });
-    paymentTransactionsCache = list;
-    paymentSubscribers.forEach(cb => cb(list));
-  }, (err) => {
-    console.warn('[financeService] payment_transactions realtime notice:', err);
-  });
-} catch (e) {
-  console.warn('[financeService] Setup error:', e);
+
+    const payQuery = query(collection(db, 'payment_transactions'), orderBy('receivedAt', 'desc'), limit(150));
+    onSnapshot(payQuery, (snapshot) => {
+      const list: PaymentTransaction[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push({ id: docSnap.id, ...docSnap.data() } as PaymentTransaction);
+      });
+      paymentTransactionsCache = list;
+      paymentSubscribers.forEach(cb => cb(list));
+    }, (err) => {
+      financeListenersStarted = false;
+      console.warn('[financeService] payment_transactions realtime notice:', err?.code || err?.message || err);
+    });
+  } catch (e) {
+    financeListenersStarted = false;
+    console.warn('[financeService] Setup error:', e);
+  }
 }
 
 export const financeService = {
   getFinancialTransactions(): FinancialTransaction[] {
+    ensureFinanceListeners();
     return financialTransactionsCache;
   },
 
   getPaymentTransactions(): PaymentTransaction[] {
+    ensureFinanceListeners();
     return paymentTransactionsCache;
   },
 
   subscribeFinancials(callback: (txs: FinancialTransaction[]) => void): () => void {
+    ensureFinanceListeners();
     financeSubscribers.add(callback);
     callback(financialTransactionsCache);
     return () => {
@@ -159,6 +171,7 @@ export const financeService = {
   },
 
   subscribePayments(callback: (payments: PaymentTransaction[]) => void): () => void {
+    ensureFinanceListeners();
     paymentSubscribers.add(callback);
     callback(paymentTransactionsCache);
     return () => {

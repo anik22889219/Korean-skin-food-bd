@@ -499,20 +499,20 @@ export function AdminWholesaleOrderModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-5">
       <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-200">
         
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600">
-              <Receipt size={20} />
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 flex items-start sm:items-center justify-between gap-3 bg-slate-50">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
+              <Receipt size={18} />
             </div>
-            <div>
-              <h2 className="text-xl font-bold text-slate-900">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-base sm:text-xl font-bold text-slate-900 truncate">
                 {isWholesalerMode ? 'Place Wholesale Order' : 'Create Wholesale Order'}
               </h2>
-              <p className="text-xs text-slate-500 font-medium">
+              <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
                 {isWholesalerMode
                   ? 'Submit a direct wholesale order for warehouse verification and fulfillment'
                   : 'Direct manual order entry with live inventory decrement & ledger sync'}
@@ -521,7 +521,7 @@ export function AdminWholesaleOrderModal({
           </div>
           <button
             onClick={onClose}
-            className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
+            className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-xl transition-colors shrink-0"
           >
             <X size={20} />
           </button>
@@ -529,16 +529,16 @@ export function AdminWholesaleOrderModal({
 
         {/* Modal Body / Success View */}
         {createdOrder ? (
-          <div className="p-8 text-center space-y-6 animate-in fade-in duration-200">
-            <div className="w-16 h-16 bg-emerald-50 text-emerald-600 border border-emerald-200 rounded-2xl flex items-center justify-center mx-auto shadow-sm">
-              <CheckCircle2 size={32} />
+          <div className="flex-1 overflow-y-auto p-4 sm:p-8 text-center space-y-5 sm:space-y-6 animate-in fade-in duration-200">
+            <div className="w-14 h-14 sm:w-16 sm:h-16 bg-emerald-50 text-emerald-600 border border-emerald-200 rounded-2xl flex items-center justify-center mx-auto shadow-sm">
+              <CheckCircle2 size={30} />
             </div>
 
             <div>
-              <h3 className="text-2xl font-black text-slate-900">
+              <h3 className="text-xl sm:text-2xl font-black text-slate-900">
                 {isWholesalerMode ? 'Wholesale Order Submitted!' : 'Order Placed Successfully!'}
               </h3>
-              <p className="text-slate-500 mt-1 font-medium">
+              <p className="text-xs sm:text-sm text-slate-500 mt-1 font-medium break-words">
                 {isWholesalerMode ? (
                   <>
                     Wholesale order <span className="font-mono font-bold text-slate-800">#{createdOrder.orderNumber}</span> has been submitted and is pending admin confirmation.
@@ -552,12 +552,12 @@ export function AdminWholesaleOrderModal({
             </div>
 
             {/* Order Card Overview */}
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 max-w-md mx-auto text-left text-sm space-y-2.5">
-              <div className="flex justify-between">
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 sm:p-5 max-w-md mx-auto text-left text-xs sm:text-sm space-y-2.5">
+              <div className="flex flex-wrap justify-between gap-1.5">
                 <span className="text-slate-500 font-medium">Wholesaler:</span>
-                <span className="font-bold text-slate-800">{createdOrder.customer.customerName}</span>
+                <span className="font-bold text-slate-800 break-words">{createdOrder.customer.customerName}</span>
               </div>
-              <div className="flex justify-between items-center">
+              <div className="flex flex-wrap justify-between items-center gap-1.5">
                 <span className="text-slate-500 font-medium">Order Type:</span>
                 <span className={`px-2 py-0.5 rounded-md text-xs font-bold ${
                   createdOrder.checkoutInfo?.checkoutType === 'PARCEL'
@@ -569,54 +569,54 @@ export function AdminWholesaleOrderModal({
               </div>
               {createdOrder.checkoutInfo?.checkoutType === 'PARCEL' && (
                 <>
-                  <div className="flex justify-between">
+                  <div className="flex flex-wrap justify-between gap-1.5">
                     <span className="text-slate-500 font-medium">Parcel ID:</span>
-                    <span className="font-mono font-bold text-purple-700">{(createdOrder.checkoutInfo as any).parcelId}</span>
+                    <span className="font-mono font-bold text-purple-700 break-all">{(createdOrder.checkoutInfo as any).parcelId}</span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex flex-wrap justify-between gap-1.5">
                     <span className="text-slate-500 font-medium">Velouria ID:</span>
-                    <span className="font-mono font-bold text-slate-800">{(createdOrder.checkoutInfo as any).velouriaId}</span>
+                    <span className="font-mono font-bold text-slate-800 break-all">{(createdOrder.checkoutInfo as any).velouriaId}</span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex flex-wrap justify-between gap-1.5">
                     <span className="text-slate-500 font-medium">Customer on Parcel:</span>
-                    <span className="font-bold text-slate-800">{(createdOrder.checkoutInfo as any).deliveryName}</span>
+                    <span className="font-bold text-slate-800 break-words">{(createdOrder.checkoutInfo as any).deliveryName}</span>
                   </div>
                 </>
               )}
-              <div className="flex justify-between">
+              <div className="flex flex-wrap justify-between gap-1.5">
                 <span className="text-slate-500 font-medium">Items / Units:</span>
                 <span className="font-bold text-slate-800">{createdOrder.items?.length || 0} products ({createdOrder.totalUnits} units)</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex flex-wrap justify-between gap-1.5">
                 <span className="text-slate-500 font-medium">Grand Total:</span>
                 <span className="font-bold text-indigo-600 font-mono tabular-nums">৳{createdOrder.finalAmount.toLocaleString()}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex flex-wrap justify-between gap-1.5">
                 <span className="text-slate-500 font-medium">Advance Paid:</span>
                 <span className="font-bold text-emerald-600 font-mono tabular-nums">৳{(createdOrder.paidAmount || 0).toLocaleString()}</span>
               </div>
-              <div className="flex justify-between border-t border-slate-200 pt-2">
+              <div className="flex flex-wrap justify-between gap-1.5 border-t border-slate-200 pt-2">
                 <span className="text-slate-700 font-bold">Balance Added to Due:</span>
                 <span className="font-bold text-rose-600 font-mono tabular-nums">৳{(createdOrder.dueAmount || 0).toLocaleString()}</span>
               </div>
             </div>
 
             {/* Action Buttons */}
-            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-center gap-2 sm:gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={() => printInvoice(wholesaleOrderToOrder(createdOrder))}
-                className="px-4 py-2.5 text-sm font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 sm:px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-all shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Printer size={15} />
+                <Printer size={15} className="shrink-0" />
                 <span>Print Invoice</span>
               </button>
               <button
                 type="button"
                 onClick={() => downloadInvoicePDF(wholesaleOrderToOrder(createdOrder))}
-                className="px-4 py-2.5 text-sm font-bold text-[#C81E78] bg-pink-50 border border-pink-200 hover:bg-pink-100 rounded-xl transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 sm:px-4 py-2.5 text-xs sm:text-sm font-bold text-[#C81E78] bg-pink-50 border border-pink-200 hover:bg-pink-100 rounded-xl transition-all shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Download size={15} />
+                <Download size={15} className="shrink-0" />
                 <span>Download PDF</span>
               </button>
               <button
@@ -636,21 +636,21 @@ export function AdminWholesaleOrderModal({
                   setPaidAmount(0);
                   setPaymentReference('');
                 }}
-                className="px-5 py-2.5 text-sm font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-all shadow-sm cursor-pointer"
+                className="col-span-2 sm:col-span-1 px-4 sm:px-5 py-2.5 text-xs sm:text-sm font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-all shadow-sm cursor-pointer"
               >
                 + Create Another Order
               </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="px-6 py-2.5 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-all shadow-md shadow-indigo-600/20 cursor-pointer"
+                className="col-span-2 sm:col-span-1 px-6 py-2.5 text-xs sm:text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-all shadow-md shadow-indigo-600/20 cursor-pointer"
               >
                 Done
               </button>
             </div>
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 sm:space-y-6">
             
             {/* Error banner */}
             {errorMessage && (
@@ -678,23 +678,23 @@ export function AdminWholesaleOrderModal({
               </div>
 
               {selectedCustomer ? (
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-700 font-bold">
-                      <Building2 size={20} className="text-indigo-600" />
+                <div className="p-3.5 sm:p-4 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4">
+                  <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                    <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-700 font-bold shrink-0">
+                      <Building2 size={18} className="text-indigo-600" />
                     </div>
-                    <div>
-                      <div className="text-base font-bold text-slate-900">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm sm:text-base font-bold text-slate-900 break-words">
                         {selectedCustomer.businessName || selectedCustomer.name}
                       </div>
-                      <div className="text-xs text-slate-500 flex items-center gap-2">
-                        <span>{selectedCustomer.name}</span>
+                      <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span className="break-words">{selectedCustomer.name}</span>
                         <span>·</span>
-                        <span className="font-mono">{selectedCustomer.phone}</span>
+                        <span className="font-mono break-all">{selectedCustomer.phone}</span>
                         {selectedCustomer.location && (
                           <>
                             <span>·</span>
-                            <span>{selectedCustomer.location}</span>
+                            <span className="break-words">{selectedCustomer.location}</span>
                           </>
                         )}
                       </div>
@@ -702,15 +702,15 @@ export function AdminWholesaleOrderModal({
                   </div>
 
                   {/* Customer Financial Quick Pill */}
-                  <div className="flex items-center gap-3 text-xs bg-white px-3 py-2 rounded-xl border border-slate-200">
-                    <div>
+                  <div className="grid grid-cols-2 md:flex items-center gap-3 text-xs bg-white px-3 py-2 rounded-xl border border-slate-200 w-full md:w-auto shrink-0">
+                    <div className="min-w-0">
                       <span className="text-slate-400 block text-[10px] font-bold uppercase">Credit Limit</span>
-                      <span className="font-mono font-bold text-slate-800 tabular-nums">৳{(selectedCustomer.creditLimit || 0).toLocaleString()}</span>
+                      <span className="font-mono font-bold text-slate-800 tabular-nums break-words">৳{(selectedCustomer.creditLimit || 0).toLocaleString()}</span>
                     </div>
-                    <div className="h-6 w-px bg-slate-200" />
-                    <div>
+                    <div className="hidden md:block h-6 w-px bg-slate-200" />
+                    <div className="min-w-0 text-right md:text-left">
                       <span className="text-slate-400 block text-[10px] font-bold uppercase">Current Due</span>
-                      <span className="font-mono font-bold text-rose-600 tabular-nums">৳{(selectedCustomer.totalDue || 0).toLocaleString()}</span>
+                      <span className="font-mono font-bold text-rose-600 tabular-nums break-words">৳{(selectedCustomer.totalDue || 0).toLocaleString()}</span>
                     </div>
                   </div>
                 </div>
@@ -726,7 +726,7 @@ export function AdminWholesaleOrderModal({
                         setShowCustomerDropdown(true);
                       }}
                       onFocus={() => setShowCustomerDropdown(true)}
-                      placeholder="Search wholesaler by name, business, phone, or location..."
+                      placeholder="Search wholesaler by name, business, phone..."
                       className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium text-slate-900 focus:bg-white focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-600 transition-all"
                     />
                   </div>
@@ -744,17 +744,17 @@ export function AdminWholesaleOrderModal({
                             key={c.id}
                             type="button"
                             onClick={() => handleSelectCustomer(c)}
-                            className="w-full text-left p-3 hover:bg-slate-50 flex items-center justify-between transition-colors"
+                            className="w-full text-left p-3 hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors"
                           >
-                            <div>
-                              <div className="text-sm font-bold text-slate-900">
+                            <div className="min-w-0 flex-1">
+                              <div className="text-sm font-bold text-slate-900 truncate">
                                 {c.businessName || c.name}
                               </div>
-                              <div className="text-xs text-slate-500">
+                              <div className="text-xs text-slate-500 truncate">
                                 {c.name} · <span className="font-mono">{c.phone}</span> {c.location ? `· ${c.location}` : ''}
                               </div>
                             </div>
-                            <div className="text-right">
+                            <div className="text-right shrink-0">
                               <span className="text-xs font-mono font-semibold text-rose-600 block">
                                 Due: ৳{(c.totalDue || 0).toLocaleString()}
                               </span>
@@ -813,35 +813,35 @@ export function AdminWholesaleOrderModal({
                             type="button"
                             disabled={isOutOfStock}
                             onClick={() => handleAddProduct(p)}
-                            className={`w-full text-left p-3 hover:bg-slate-50 flex items-center justify-between transition-colors ${
+                            className={`w-full text-left p-3 hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors ${
                               isOutOfStock ? 'opacity-50 cursor-not-allowed' : ''
                             }`}
                           >
-                            <div className="flex items-center gap-3">
+                            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
                               {p.image ? (
                                 <img
                                   src={p.image}
                                   alt={p.name}
-                                  className="w-9 h-9 object-cover rounded-lg border border-slate-200"
+                                  className="w-9 h-9 object-cover rounded-lg border border-slate-200 shrink-0"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : (
-                                <div className="w-9 h-9 rounded-lg bg-slate-100 flex items-center justify-center text-slate-400">
+                                <div className="w-9 h-9 rounded-lg bg-slate-100 flex items-center justify-center text-slate-400 shrink-0">
                                   <Package size={16} />
                                 </div>
                               )}
-                              <div>
-                                <div className="text-sm font-bold text-slate-900 line-clamp-1">{p.name}</div>
-                                <div className="text-xs text-slate-500">
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs sm:text-sm font-bold text-slate-900 line-clamp-1">{p.name}</div>
+                                <div className="text-[11px] sm:text-xs text-slate-500 truncate">
                                   {p.brand} {p.sku ? `· SKU: ${p.sku}` : ''}
                                 </div>
                               </div>
                             </div>
-                            <div className="text-right">
-                              <div className="text-sm font-bold font-mono text-indigo-600 tabular-nums">
+                            <div className="text-right shrink-0">
+                              <div className="text-xs sm:text-sm font-bold font-mono text-indigo-600 tabular-nums">
                                 ৳{Number(wsPrice).toLocaleString()}
                               </div>
-                              <div className={`text-xs font-semibold ${isOutOfStock ? 'text-rose-600' : 'text-emerald-600'}`}>
+                              <div className={`text-[11px] sm:text-xs font-semibold ${isOutOfStock ? 'text-rose-600' : 'text-emerald-600'}`}>
                                 {isOutOfStock ? 'Out of Stock' : `Stock: ${stock}`}
                               </div>
                             </div>
@@ -853,60 +853,57 @@ export function AdminWholesaleOrderModal({
                 )}
               </div>
 
-              {/* Selected Items Table */}
+              {/* Selected Items — Mobile Cards (< md) + Desktop Table (>= md) */}
               {orderItems.length > 0 ? (
                 <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-xs uppercase font-bold tracking-wider">
-                        <th className="p-3">Product</th>
-                        <th className="p-3 text-center">Stock</th>
-                        <th className="p-3 text-center w-28">Quantity</th>
-                        <th className="p-3 text-right w-32">Unit Price (৳)</th>
-                        <th className="p-3 text-right w-28">Total (৳)</th>
-                        <th className="p-3 text-center w-12"></th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {orderItems.map((item, index) => {
-                        const lineTotal = item.unitPrice * item.quantity;
-                        const stock = Number(item.product.stock || 0);
-
-                        return (
-                          <tr key={item.productId} className="hover:bg-slate-50/60">
-                            <td className="p-3">
-                              <div className="flex items-center gap-2.5">
-                                {item.product.image ? (
-                                  <img
-                                    src={item.product.image}
-                                    alt={item.product.name}
-                                    className="w-8 h-8 object-cover rounded-lg border border-slate-200"
-                                    referrerPolicy="no-referrer"
-                                  />
-                                ) : (
-                                  <div className="w-8 h-8 rounded-lg bg-slate-100 flex items-center justify-center text-slate-400">
-                                    <Package size={14} />
-                                  </div>
-                                )}
-                                <div>
-                                  <span className="font-bold text-slate-900 block text-xs line-clamp-1">
-                                    {item.product.name}
-                                  </span>
-                                  <span className="text-[11px] text-slate-500">
-                                    {item.product.brand} {item.product.sku ? `· ${item.product.sku}` : ''}
-                                  </span>
+                  {/* Mobile Item Cards */}
+                  <div className="md:hidden p-2.5 bg-slate-100/70 space-y-2.5">
+                    {orderItems.map((item, index) => {
+                      const lineTotal = item.unitPrice * item.quantity;
+                      const stock = Number(item.product.stock || 0);
+                      return (
+                        <div key={item.productId} className="bg-white border border-slate-200/90 rounded-xl p-3 shadow-xs space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              {item.product.image ? (
+                                <img
+                                  src={item.product.image}
+                                  alt={item.product.name}
+                                  className="w-9 h-9 object-cover rounded-lg border border-slate-200 shrink-0"
+                                  referrerPolicy="no-referrer"
+                                />
+                              ) : (
+                                <div className="w-9 h-9 rounded-lg bg-slate-100 flex items-center justify-center text-slate-400 shrink-0">
+                                  <Package size={15} />
                                 </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <span className="font-bold text-slate-900 block text-xs leading-snug break-words">
+                                  {item.product.name}
+                                </span>
+                                <span className="text-[11px] text-slate-500 block truncate">
+                                  {item.product.brand} · Stock: {stock}
+                                </span>
                               </div>
-                            </td>
-                            <td className="p-3 text-center text-xs font-mono font-medium text-slate-600 tabular-nums">
-                              {stock}
-                            </td>
-                            <td className="p-3">
-                              <div className="flex items-center justify-center gap-1">
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveItem(index)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors shrink-0"
+                              aria-label="Remove item"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-2 items-end bg-slate-50 rounded-xl p-2 border border-slate-100">
+                            <div>
+                              <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Qty</span>
+                              <div className="flex items-center gap-1">
                                 <button
                                   type="button"
                                   onClick={() => handleQuantityChange(index, item.quantity - 1)}
-                                  className="w-6 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold flex items-center justify-center text-xs"
+                                  className="w-7 h-7 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold flex items-center justify-center text-xs shrink-0"
                                 >
                                   -
                                 </button>
@@ -916,21 +913,23 @@ export function AdminWholesaleOrderModal({
                                   min="1"
                                   max={stock}
                                   onChange={(e) => handleQuantityChange(index, Number(e.target.value))}
-                                  className="w-12 py-1 text-center font-mono font-bold text-xs bg-slate-50 border border-slate-300 rounded focus:bg-white focus:border-indigo-600 tabular-nums"
+                                  className="w-10 py-1 text-center font-mono font-bold text-xs bg-white border border-slate-300 rounded-lg focus:border-indigo-600 tabular-nums"
                                 />
                                 <button
                                   type="button"
                                   onClick={() => handleQuantityChange(index, item.quantity + 1)}
                                   disabled={item.quantity >= stock}
-                                  className="w-6 h-6 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 font-bold flex items-center justify-center text-xs"
+                                  className="w-7 h-7 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 text-slate-700 font-bold flex items-center justify-center text-xs shrink-0"
                                 >
                                   +
                                 </button>
                               </div>
-                            </td>
-                            <td className="p-3 text-right">
+                            </div>
+
+                            <div>
+                              <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Unit (৳)</span>
                               {isWholesalerMode ? (
-                                <span className="font-mono font-bold text-xs text-slate-800 tabular-nums">
+                                <span className="font-mono font-bold text-xs text-slate-800 tabular-nums block py-1">
                                   ৳{item.unitPrice.toLocaleString()}
                                 </span>
                               ) : (
@@ -939,27 +938,130 @@ export function AdminWholesaleOrderModal({
                                   value={item.unitPrice}
                                   min="0"
                                   onChange={(e) => handlePriceChange(index, Number(e.target.value))}
-                                  className="w-24 py-1 px-2 text-right font-mono font-bold text-xs bg-slate-50 border border-slate-300 rounded focus:bg-white focus:border-indigo-600 tabular-nums"
+                                  className="w-full py-1 px-2 text-right font-mono font-bold text-xs bg-white border border-slate-300 rounded-lg focus:border-indigo-600 tabular-nums"
                                 />
                               )}
-                            </td>
-                            <td className="p-3 text-right font-mono font-bold text-slate-900 text-xs tabular-nums">
-                              ৳{lineTotal.toLocaleString()}
-                            </td>
-                            <td className="p-3 text-center">
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveItem(index)}
-                                className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors"
-                              >
-                                <Trash2 size={15} />
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                            </div>
+
+                            <div className="text-right min-w-0">
+                              <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Total</span>
+                              <span className="font-mono font-black text-indigo-700 text-xs tabular-nums block py-1 break-words">
+                                ৳{lineTotal.toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop Table (>= md) */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-xs uppercase font-bold tracking-wider">
+                          <th className="p-3">Product</th>
+                          <th className="p-3 text-center">Stock</th>
+                          <th className="p-3 text-center w-28">Quantity</th>
+                          <th className="p-3 text-right w-32">Unit Price (৳)</th>
+                          <th className="p-3 text-right w-28">Total (৳)</th>
+                          <th className="p-3 text-center w-12"></th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {orderItems.map((item, index) => {
+                          const lineTotal = item.unitPrice * item.quantity;
+                          const stock = Number(item.product.stock || 0);
+
+                          return (
+                            <tr key={item.productId} className="hover:bg-slate-50/60">
+                              <td className="p-3">
+                                <div className="flex items-center gap-2.5">
+                                  {item.product.image ? (
+                                    <img
+                                      src={item.product.image}
+                                      alt={item.product.name}
+                                      className="w-8 h-8 object-cover rounded-lg border border-slate-200"
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  ) : (
+                                    <div className="w-8 h-8 rounded-lg bg-slate-100 flex items-center justify-center text-slate-400">
+                                      <Package size={14} />
+                                    </div>
+                                  )}
+                                  <div>
+                                    <span className="font-bold text-slate-900 block text-xs line-clamp-1">
+                                      {item.product.name}
+                                    </span>
+                                    <span className="text-[11px] text-slate-500">
+                                      {item.product.brand} {item.product.sku ? `· ${item.product.sku}` : ''}
+                                    </span>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="p-3 text-center text-xs font-mono font-medium text-slate-600 tabular-nums">
+                                {stock}
+                              </td>
+                              <td className="p-3">
+                                <div className="flex items-center justify-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuantityChange(index, item.quantity - 1)}
+                                    className="w-6 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold flex items-center justify-center text-xs"
+                                  >
+                                    -
+                                  </button>
+                                  <input
+                                    type="number"
+                                    value={item.quantity}
+                                    min="1"
+                                    max={stock}
+                                    onChange={(e) => handleQuantityChange(index, Number(e.target.value))}
+                                    className="w-12 py-1 text-center font-mono font-bold text-xs bg-slate-50 border border-slate-300 rounded focus:bg-white focus:border-indigo-600 tabular-nums"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuantityChange(index, item.quantity + 1)}
+                                    disabled={item.quantity >= stock}
+                                    className="w-6 h-6 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 font-bold flex items-center justify-center text-xs"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="p-3 text-right">
+                                {isWholesalerMode ? (
+                                  <span className="font-mono font-bold text-xs text-slate-800 tabular-nums">
+                                    ৳{item.unitPrice.toLocaleString()}
+                                  </span>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    value={item.unitPrice}
+                                    min="0"
+                                    onChange={(e) => handlePriceChange(index, Number(e.target.value))}
+                                    className="w-24 py-1 px-2 text-right font-mono font-bold text-xs bg-slate-50 border border-slate-300 rounded focus:bg-white focus:border-indigo-600 tabular-nums"
+                                  />
+                                )}
+                              </td>
+                              <td className="p-3 text-right font-mono font-bold text-slate-900 text-xs tabular-nums">
+                                ৳{lineTotal.toLocaleString()}
+                              </td>
+                              <td className="p-3 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveItem(index)}
+                                  className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               ) : (
                 <div className="p-6 border border-dashed border-slate-300 rounded-2xl text-center text-slate-500 text-xs font-medium">
@@ -972,13 +1074,13 @@ export function AdminWholesaleOrderModal({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2 border-t border-slate-200">
               
               {/* Left Column: Checkout Type & Delivery / Parcel Form */}
-              <div className="space-y-3">
+              <div className="space-y-3 min-w-0">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
                   3. Delivery & Checkout Method
                 </h3>
 
                 {/* 2-Type Selector: COD Delivery vs Parcel / Courier */}
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => {
@@ -1060,7 +1162,7 @@ export function AdminWholesaleOrderModal({
                       />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
                           Contact Phone <span className="text-rose-500">*</span>
@@ -1108,7 +1210,7 @@ export function AdminWholesaleOrderModal({
 
                     {/* Optional COD Selling Price */}
                     <div>
-                      <div className="flex items-center justify-between mb-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
                         <label className="block text-xs font-semibold text-slate-700">
                           COD Price (Customer Selling Price ৳)
                         </label>
@@ -1153,7 +1255,7 @@ export function AdminWholesaleOrderModal({
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
                           Parcel ID / Tracking Code <span className="text-rose-500">*</span>
@@ -1187,7 +1289,7 @@ export function AdminWholesaleOrderModal({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
                           Customer Name on Parcel <span className="text-rose-500">*</span>
@@ -1222,7 +1324,7 @@ export function AdminWholesaleOrderModal({
 
                     {/* COD Price for Parcel */}
                     <div>
-                      <div className="flex items-center justify-between mb-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
                         <label className="block text-xs font-semibold text-slate-700">
                           COD Price (Parcel Collection ৳)
                         </label>
@@ -1358,11 +1460,11 @@ export function AdminWholesaleOrderModal({
 
                   {/* Payment controls */}
                   <div className="pt-3 border-t border-slate-200 space-y-2.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <label className="text-xs font-bold text-slate-700">
                         Advance / Paid Amount (৳)
                       </label>
-                      <div className="flex gap-1.5">
+                      <div className="flex flex-wrap gap-1.5">
                         <button
                           type="button"
                           onClick={handleSetPaidZero}
@@ -1389,7 +1491,7 @@ export function AdminWholesaleOrderModal({
                       className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-mono font-black text-emerald-700 tabular-nums focus:border-emerald-600"
                     />
 
-                    <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                       <div>
                         <label className="text-slate-600 font-medium block mb-1">Payment Method</label>
                         <select
@@ -1419,7 +1521,7 @@ export function AdminWholesaleOrderModal({
                     </div>
 
                     {/* Balance Due Display */}
-                    <div className="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between text-xs">
+                    <div className="p-3 bg-white border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-1 text-xs">
                       <span className="font-bold text-slate-700">Remaining Due to Ledger:</span>
                       <span className="font-mono font-black text-rose-600 text-sm tabular-nums">
                         ৳{balanceDue.toLocaleString()}
@@ -1448,25 +1550,25 @@ export function AdminWholesaleOrderModal({
 
         {/* Footer Actions */}
         {!createdOrder && (
-          <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
+          <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-slate-200 bg-slate-50 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
             <button
               type="button"
               onClick={onClose}
               disabled={isSubmitting}
-              className="px-4 py-2 text-sm font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-200/60 rounded-xl transition-colors"
+              className="w-full sm:w-auto px-4 py-2.5 sm:py-2 text-sm font-semibold text-slate-600 hover:text-slate-800 bg-white sm:bg-transparent border border-slate-200 sm:border-transparent hover:bg-slate-200/60 rounded-xl transition-colors"
             >
               Cancel
             </button>
-            <div className="flex items-center gap-4">
-              <div className="text-right hidden sm:block">
-                <span className="text-xs text-slate-500 font-medium block">Total Payable</span>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 w-full sm:w-auto">
+              <div className="flex items-center justify-between sm:block sm:text-right px-1 sm:px-0">
+                <span className="text-xs text-slate-500 font-medium sm:block">Total Payable</span>
                 <span className="text-base font-black font-mono text-indigo-600 tabular-nums">৳{grandTotal.toLocaleString()}</span>
               </div>
               <button
                 type="button"
                 onClick={handleSubmitOrder}
                 disabled={isSubmitting || orderItems.length === 0 || !selectedCustomer}
-                className="px-6 py-2.5 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-xl transition-all shadow-md shadow-indigo-600/20 flex items-center gap-2"
+                className="w-full sm:w-auto px-5 sm:px-6 py-2.5 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-xl transition-all shadow-md shadow-indigo-600/20 flex items-center justify-center gap-2"
               >
                 {isSubmitting ? (
                   <>
@@ -1475,7 +1577,7 @@ export function AdminWholesaleOrderModal({
                   </>
                 ) : (
                   <>
-                    <Receipt size={16} />
+                    <Receipt size={16} className="shrink-0" />
                     {isWholesalerMode ? 'Submit Wholesale Order' : 'Confirm & Create Order'}
                   </>
                 )}

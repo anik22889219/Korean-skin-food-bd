@@ -348,6 +348,10 @@ export const CreatorRoute: React.FC = () => {
     );
   }
 
-  // Case 5: Status is Approved -> Grant Access to Creator Routes!
+  // Case 5: Strictly require 'approved' status to access Creator Portal routes
+  if (creatorProfile.status !== 'approved') {
+    return <Navigate to="/become-a-creator" replace />;
+  }
+
   return <Outlet />;
 };

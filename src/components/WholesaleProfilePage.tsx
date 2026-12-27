@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { 
   WholesaleCustomer, 
   WholesaleOrder, 
@@ -43,7 +43,7 @@ const BUSINESS_TYPES = [
 type ActiveTab = 'orders' | 'payments' | 'profile';
 
 export const WholesaleProfilePage: React.FC = () => {
-  const { user, profile, isAdmin } = useAuth();
+  const { user, profile, loading: authLoading } = useAuth();
   const navigate = useNavigate();
 
   // Active view tab
@@ -515,7 +515,9 @@ export const WholesaleProfilePage: React.FC = () => {
     return counts;
   }, [orders]);
 
-  const isWholesaleVerified = profile?.wholesaleAccess === true || wholesaleData?.wholesaleAccess === true;
+  const isWholesaleVerified =
+    profile?.wholesaleAccess === true ||
+    (wholesaleData?.wholesaleAccess === true && wholesaleData?.status === 'active');
   const accountStatus = wholesaleData?.status || (profile?.wholesaleAccess ? 'active' : 'pending');
 
   const printCurrentInvoice = () => {
@@ -569,37 +571,19 @@ export const WholesaleProfilePage: React.FC = () => {
     }
   };
 
-  if (loading) {
+  if (loading || authLoading || (user && !profile)) {
     return (
       <div className="min-h-[70vh] flex items-center justify-center p-6">
         <div className="flex flex-col items-center gap-3">
           <div className="w-10 h-10 border-3 border-pink-200 border-t-[#E91E8C] rounded-full animate-spin" />
-          <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">Loading Wholesale Profile & Orders...</p>
+          <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">Loading Wholesale Profile &amp; Orders...</p>
         </div>
       </div>
     );
   }
 
-  if (!user) {
-    return (
-      <div className="min-h-[70vh] flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-white rounded-3xl border border-pink-100 p-8 text-center shadow-lg">
-          <div className="w-14 h-14 bg-pink-50 text-[#E91E8C] rounded-2xl flex items-center justify-center mx-auto mb-4 border border-pink-100">
-            <Lock size={28} />
-          </div>
-          <h2 className="text-lg font-black text-gray-900 mb-2">Wholesale Partner Portal</h2>
-          <p className="text-xs text-gray-600 mb-6 leading-relaxed">
-            Please sign in with your account to access your wholesale orders, status tracking, payments, and dues.
-          </p>
-          <Link
-            to="/login"
-            className="inline-flex items-center justify-center gap-2 w-full py-3 bg-[#E91E8C] hover:bg-pink-600 text-white rounded-2xl text-xs font-bold transition shadow-md shadow-pink-200"
-          >
-            Sign In to Continue
-          </Link>
-        </div>
-      </div>
-    );
+  if (!user || !isWholesaleVerified) {
+    return <Navigate to="/become-a-wholesaler" replace />;
   }
 
   return (

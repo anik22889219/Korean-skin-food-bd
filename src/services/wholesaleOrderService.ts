@@ -941,49 +941,107 @@ export const wholesaleOrderService = {
   },
 
   /**
-   * Fetch wholesale orders for a customer or all orders for staff
+   * Fetch wholesale orders for a customer (across all linked IDs) or all orders for staff
    */
-  async getWholesaleOrders(userId?: string): Promise<WholesaleOrder[]> {
-    const url = userId
-      ? `/api/wholesale/orders?userId=${encodeURIComponent(userId)}`
-      : '/api/wholesale/orders';
+  async getWholesaleOrders(userId?: string, extraCustomerIds?: string[]): Promise<WholesaleOrder[]> {
+    const normalizeIso = (val: any): string => {
+      if (!val) return '';
+      if (typeof val === 'string') return val;
+      if (val instanceof Date) return Number.isNaN(val.getTime()) ? '' : val.toISOString();
+      if (typeof val === 'number') {
+        const d = new Date(val);
+        return Number.isNaN(d.getTime()) ? '' : d.toISOString();
+      }
+      if (typeof val?.toDate === 'function') {
+        try {
+          return val.toDate().toISOString();
+        } catch {
+          return '';
+        }
+      }
+      if (typeof val?.seconds === 'number') {
+        return new Date(val.seconds * 1000).toISOString();
+      }
+      return '';
+    };
 
-    const apiResult = await tryApiJson<{ success: boolean; orders?: WholesaleOrder[] }>(url);
-    if (apiResult.available && apiResult.ok && apiResult.data?.success && Array.isArray(apiResult.data.orders)) {
-      return apiResult.data.orders;
-    }
+    const normalizeOrder = (id: string, raw: any): WholesaleOrder => {
+      const createdAt = normalizeIso(raw?.createdAt) || normalizeIso(raw?.orderDate) || new Date().toISOString();
+      const updatedAt = normalizeIso(raw?.updatedAt) || createdAt;
+      return {
+        ...raw,
+        id,
+        orderNumber: raw?.orderNumber || id.slice(0, 8),
+        items: Array.isArray(raw?.items) ? raw.items : [],
+        checkoutInfo: raw?.checkoutInfo || {
+          checkoutType: 'COD',
+          deliveryName: raw?.customer?.customerName || '',
+          deliveryPhone: raw?.customer?.contactNumber || '',
+          deliveryAddress: '',
+          codPrice: Number(raw?.totalCODValue || 0)
+        },
+        status: raw?.status || 'pending',
+        createdAt,
+        updatedAt
+      } as WholesaleOrder;
+    };
 
-    // Direct Firestore fallback (avoids composite index dependency by sorting client-side)
+    // 1. Prefer direct authenticated Firestore queries (avoids server REST 20-doc cap & silent empty returns)
     try {
       const ordersCol = collection(db, 'wholesale_orders');
       if (!userId) {
         const snap = await getDocs(query(ordersCol, orderBy('createdAt', 'desc')));
         const orders: WholesaleOrder[] = [];
         snap.forEach((docSnap) => {
-          orders.push({ id: docSnap.id, ...docSnap.data() } as WholesaleOrder);
+          orders.push(normalizeOrder(docSnap.id, docSnap.data()));
         });
-        return orders;
+        if (orders.length > 0) {
+          return sortOrdersByCreatedAtDesc(orders);
+        }
+      } else {
+        const targetIds = Array.from(
+          new Set([userId, ...(extraCustomerIds || [])].filter((v): v is string => Boolean(v && v.trim())))
+        );
+        const merged = new Map<string, WholesaleOrder>();
+
+        const snaps = await Promise.all(
+          targetIds.flatMap((id) => [
+            getDocs(query(ordersCol, where('userId', '==', id))).catch(() => null),
+            getDocs(query(ordersCol, where('wholesaleCustomerId', '==', id))).catch(() => null),
+            getDocs(query(ordersCol, where('customerId', '==', id))).catch(() => null),
+            getDocs(query(ordersCol, where('customer.userId', '==', id))).catch(() => null),
+            getDocs(query(ordersCol, where('customer.wholesaleCustomerId', '==', id))).catch(() => null)
+          ])
+        );
+
+        snaps.forEach((snap) => {
+          snap?.forEach((docSnap) => {
+            merged.set(docSnap.id, normalizeOrder(docSnap.id, docSnap.data()));
+          });
+        });
+
+        if (merged.size > 0) {
+          return sortOrdersByCreatedAtDesc(Array.from(merged.values()));
+        }
       }
-
-      const merged = new Map<string, WholesaleOrder>();
-      const [byUserIdSnap, byCustomerIdSnap] = await Promise.all([
-        getDocs(query(ordersCol, where('userId', '==', userId))).catch(() => null),
-        getDocs(query(ordersCol, where('wholesaleCustomerId', '==', userId))).catch(() => null)
-      ]);
-
-      byUserIdSnap?.forEach((docSnap) => {
-        merged.set(docSnap.id, { id: docSnap.id, ...docSnap.data() } as WholesaleOrder);
-      });
-      byCustomerIdSnap?.forEach((docSnap) => {
-        merged.set(docSnap.id, { id: docSnap.id, ...docSnap.data() } as WholesaleOrder);
-      });
-
-      return sortOrdersByCreatedAtDesc(Array.from(merged.values()));
     } catch (firestoreErr) {
-      console.error('[WholesaleOrderService] Firestore query error:', firestoreErr);
+      console.warn('[WholesaleOrderService] Direct Firestore query notice:', firestoreErr);
       handleFirestoreError(firestoreErr, OperationType.GET, 'wholesale_orders', false);
-      return [];
     }
+
+    // 2. Fallback to backend API if direct Firestore returned empty or encountered permission constraints
+    const url = userId
+      ? `/api/wholesale/orders?userId=${encodeURIComponent(userId)}`
+      : '/api/wholesale/orders';
+
+    const apiResult = await tryApiJson<{ success: boolean; orders?: WholesaleOrder[] }>(url);
+    if (apiResult.available && apiResult.ok && apiResult.data?.success && Array.isArray(apiResult.data.orders)) {
+      return sortOrdersByCreatedAtDesc(
+        apiResult.data.orders.map((o) => normalizeOrder(o.id, o))
+      );
+    }
+
+    return [];
   },
 
   /**

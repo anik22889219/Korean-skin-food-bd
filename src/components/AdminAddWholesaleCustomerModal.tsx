@@ -163,87 +163,90 @@ export function AdminAddWholesaleCustomerModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
       <div 
-        className="bg-white rounded-3xl shadow-2xl border border-slate-100 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh]"
+        className="bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-100 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-slate-50 via-white to-indigo-50/30">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-600/20">
-              <Store size={20} />
+        <div className="px-4 sm:px-6 py-4 sm:py-5 border-b border-slate-100 flex items-start sm:items-center justify-between gap-3 bg-gradient-to-r from-slate-50 via-white to-indigo-50/30">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-600/20 shrink-0">
+              <Store size={18} />
             </div>
-            <div>
-              <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
-                <span>Add Wholesale Partner</span>
-                <span className="text-[10px] bg-indigo-100 text-indigo-700 font-extrabold uppercase px-2 py-0.5 rounded-full">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-base sm:text-lg font-black text-slate-900 flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <span className="truncate">Add Wholesale Partner</span>
+                <span className="text-[10px] bg-indigo-100 text-indigo-700 font-extrabold uppercase px-2 py-0.5 rounded-full shrink-0">
                   B2B Manual
                 </span>
               </h2>
-              <p className="text-xs text-slate-500 font-medium">
+              <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
                 Register a new wholesale customer profile, shop details, and credit terms
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="w-9 h-9 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 flex items-center justify-center transition cursor-pointer"
+            className="w-9 h-9 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 flex items-center justify-center transition cursor-pointer shrink-0"
           >
             <X size={18} />
           </button>
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex border-b border-slate-100 px-6 bg-slate-50/50 gap-2">
+        <div className="grid grid-cols-3 sm:flex border-b border-slate-100 px-2 sm:px-6 bg-slate-50/50 gap-1 sm:gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('basic')}
-            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition cursor-pointer ${
+            className={`py-2.5 sm:py-3 px-2 sm:px-4 text-xs font-bold border-b-2 flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 transition cursor-pointer min-w-0 ${
               activeTab === 'basic'
                 ? 'border-indigo-600 text-indigo-600'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            <User size={14} />
-            <span>1. Contact Info</span>
+            <User size={14} className="shrink-0" />
+            <span className="sm:hidden truncate">1. Contact</span>
+            <span className="hidden sm:inline">1. Contact Info</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('business')}
-            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition cursor-pointer ${
+            className={`py-2.5 sm:py-3 px-2 sm:px-4 text-xs font-bold border-b-2 flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 transition cursor-pointer min-w-0 ${
               activeTab === 'business'
                 ? 'border-indigo-600 text-indigo-600'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            <Building2 size={14} />
-            <span>2. Store &amp; Social</span>
+            <Building2 size={14} className="shrink-0" />
+            <span className="sm:hidden truncate">2. Store</span>
+            <span className="hidden sm:inline">2. Store &amp; Social</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('financial')}
-            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition cursor-pointer ${
+            className={`py-2.5 sm:py-3 px-2 sm:px-4 text-xs font-bold border-b-2 flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 transition cursor-pointer min-w-0 ${
               activeTab === 'financial'
                 ? 'border-indigo-600 text-indigo-600'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            <CreditCard size={14} />
-            <span>3. Terms &amp; Credit</span>
+            <CreditCard size={14} className="shrink-0" />
+            <span className="sm:hidden truncate">3. Credit</span>
+            <span className="hidden sm:inline">3. Terms &amp; Credit</span>
           </button>
         </div>
 
         {/* Error Alert */}
         {errorMessage && (
-          <div className="mx-6 mt-4 p-3.5 bg-rose-50 border border-rose-200 rounded-2xl flex items-center gap-3 text-rose-700 text-xs font-semibold">
+          <div className="mx-4 sm:mx-6 mt-3 sm:mt-4 p-3.5 bg-rose-50 border border-rose-200 rounded-2xl flex items-center gap-3 text-rose-700 text-xs font-semibold">
             <AlertCircle size={16} className="shrink-0" />
             <span>{errorMessage}</span>
           </div>
         )}
 
         {/* Tab Form Content */}
-        <div className="p-6 overflow-y-auto space-y-5 flex-1">
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1">
           {activeTab === 'basic' && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -382,7 +385,7 @@ export function AdminAddWholesaleCustomerModal({
                     />
                   </div>
                   {/* Quick District Presets */}
-                  <div className="flex gap-1.5 mt-1.5">
+                  <div className="flex flex-wrap gap-1.5 mt-1.5">
                     {['Dhaka', 'Chittagong', 'Sylhet', 'Rajshahi'].map(dist => (
                       <button
                         key={dist}
@@ -487,7 +490,7 @@ export function AdminAddWholesaleCustomerModal({
                   </select>
                 </div>
 
-                <div className="flex items-center pt-6">
+                <div className="flex items-center pt-1 md:pt-6">
                   <label className="flex items-center gap-2 cursor-pointer select-none">
                     <input
                       type="checkbox"
@@ -521,24 +524,24 @@ export function AdminAddWholesaleCustomerModal({
         </div>
 
         {/* Modal Footer Actions */}
-        <div className="px-6 py-4 border-t border-slate-100 bg-slate-50 flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-slate-100 bg-slate-50 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
           <button
             type="button"
             onClick={onClose}
             disabled={isSubmitting}
-            className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+            className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-200 bg-white sm:bg-transparent text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
           >
             Cancel
           </button>
 
-          <div className="w-full sm:w-auto flex items-center gap-2.5">
+          <div className="w-full sm:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-2.5">
             <button
               type="button"
               disabled={isSubmitting}
               onClick={() => handleSave(true)}
-              className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              <Sparkles size={14} />
+              <Sparkles size={14} className="shrink-0" />
               <span>Save &amp; Create Order</span>
             </button>
 
@@ -546,7 +549,7 @@ export function AdminAddWholesaleCustomerModal({
               type="button"
               disabled={isSubmitting}
               onClick={() => handleSave(false)}
-              className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-md shadow-indigo-600/20 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-md shadow-indigo-600/20 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
             >
               {isSubmitting ? (
                 <>
@@ -555,7 +558,7 @@ export function AdminAddWholesaleCustomerModal({
                 </>
               ) : (
                 <>
-                  <Save size={14} />
+                  <Save size={14} className="shrink-0" />
                   <span>Add Wholesale Customer</span>
                 </>
               )}

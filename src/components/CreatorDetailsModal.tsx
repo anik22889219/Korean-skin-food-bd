@@ -11,7 +11,7 @@ interface CreatorDetailsModalProps {
   creator: CreatorProfile | null;
   isOpen: boolean;
   onClose: () => void;
-  reels: CreatorReel[];
+  reels?: CreatorReel[];
   auditLogs?: ReelMetricAuditLog[];
   onUpdateStatus: (creatorId: string, status: CreatorStatus) => Promise<void>;
   onPreviewVideo?: (videoUrl: string) => void;
@@ -21,7 +21,7 @@ export const CreatorDetailsModal: React.FC<CreatorDetailsModalProps> = ({
   creator,
   isOpen,
   onClose,
-  reels,
+  reels = [],
   auditLogs = [],
   onUpdateStatus,
   onPreviewVideo,
@@ -31,11 +31,14 @@ export const CreatorDetailsModal: React.FC<CreatorDetailsModalProps> = ({
 
   if (!isOpen || !creator) return null;
 
-  const creatorReels = reels.filter(
+  const safeReels = Array.isArray(reels) ? reels : [];
+  const safeAuditLogs = Array.isArray(auditLogs) ? auditLogs : [];
+
+  const creatorReels = safeReels.filter(
     (r) => r.creatorId === creator.creatorId || r.creatorUserId === creator.userId
   );
 
-  const creatorAudits = auditLogs.filter((a) =>
+  const creatorAudits = safeAuditLogs.filter((a) =>
     creatorReels.some((r) => r.creatorReelId === a.creatorReelId)
   );
 
@@ -91,7 +94,7 @@ export const CreatorDetailsModal: React.FC<CreatorDetailsModalProps> = ({
                 <p className="text-[11px] text-slate-300 mt-1 flex items-center gap-2">
                   <span className="flex items-center gap-1"><Award size={12} className="text-pink-400" /> Lvl {creator.level}: {creator.levelName}</span>
                   <span>•</span>
-                  <span className="flex items-center gap-1 font-bold text-amber-400"><Zap size={12} className="fill-amber-400" /> {creator.totalPoints.toLocaleString()} pts</span>
+                  <span className="flex items-center gap-1 font-bold text-amber-400"><Zap size={12} className="fill-amber-400" /> {(creator.totalPoints || 0).toLocaleString()} pts</span>
                 </p>
               </div>
             </div>

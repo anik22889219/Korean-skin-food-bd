@@ -23,6 +23,14 @@ service cloud.firestore {
       return isEmailVerified() && request.auth.token.email in ['koreanskinfood.bd@gmail.com', 'admin@koreanskinfood.bd'];
     }
 
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        isSuperAdminEmail() ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super_admin')
+      );
+    }
+
     // Helper to check if user has a verified staff role (super_admin, admin, inventory_manager, hr, customer_support)
     function isStaff() {
       return isSignedIn() && (
@@ -61,25 +69,35 @@ service cloud.firestore {
       // PII Isolation: Only staff or the account owner can read user profiles
       allow read: if isStaff() || (isSignedIn() && request.auth.uid == userId);
 
-      // Create: Staff or self-registration with non-privileged roles and zeroed balances
-      allow create: if isStaff() || (
+      // Create: Super Admin full create, non-super-admin staff without wholesaleAccess grant, or self-registration
+      allow create: if isSuperAdmin() || (
+        isStaff() &&
+        (!('wholesaleAccess' in request.resource.data) || request.resource.data.wholesaleAccess == false)
+      ) || (
         isSignedIn() && 
         request.auth.uid == userId && 
         (!('role' in request.resource.data) || request.resource.data.role in ['customer', 'creator']) &&
         (!('wholesaleAccess' in request.resource.data) || request.resource.data.wholesaleAccess == false) &&
+        (!('wholesaleStatus' in request.resource.data) || request.resource.data.wholesaleStatus == 'pending') &&
         (!('creditLimit' in request.resource.data) || request.resource.data.creditLimit == 0) &&
         (!('currentDue' in request.resource.data) || request.resource.data.currentDue == 0) &&
         (!('loyaltyPoints' in request.resource.data) || request.resource.data.loyaltyPoints == 0) &&
         (!('permissions' in request.resource.data) || request.resource.data.permissions.size() == 0)
       );
 
-      // Update: Staff can edit all fields; users cannot escalate privileges or modify financials/loyaltyPoints
-      allow update: if isStaff() || (
+      // Update: Super Admin full control; non-super-admin staff cannot modify wholesaleAccess;
+      // users cannot escalate privileges or modify financials/loyaltyPoints (may only set wholesaleStatus to 'pending' on application)
+      allow update: if isSuperAdmin() || (
+        isStaff() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['wholesaleAccess'])
+      ) || (
         isSignedIn() && 
         request.auth.uid == userId && 
         !request.resource.data.diff(resource.data).affectedKeys().hasAny([
           'uid', 'role', 'wholesaleAccess', 'creditLimit', 'currentDue', 'loyaltyPoints', 'permissions', 'status'
-        ])
+        ]) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['wholesaleStatus']) ||
+         request.resource.data.wholesaleStatus == 'pending')
       );
 
       allow delete: if isStaff();
@@ -514,6 +532,34 @@ service cloud.firestore {
     // WHOLESALE COMMERCE SECURITY
     // ==========================================
 
+    function isValidWholesaleApplication(data, customerId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'name', 'phone', 'businessName', 'businessType',
+          'location', 'businessAddress', 'wholesaleAccess', 'status',
+          'creditLimit', 'currentDue', 'totalPurchasedBDT',
+          'privacyPolicyAccepted', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == customerId &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 30 &&
+        data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 160 &&
+        data.businessType is string && data.businessType.size() >= 2 && data.businessType.size() <= 80 &&
+        data.location is string && data.location.size() >= 2 && data.location.size() <= 120 &&
+        data.businessAddress is string && data.businessAddress.size() >= 4 && data.businessAddress.size() <= 400 &&
+        data.wholesaleAccess == false &&
+        data.status == 'pending' &&
+        data.creditLimit is number && data.creditLimit == 0 &&
+        data.currentDue is number && data.currentDue == 0 &&
+        data.totalPurchasedBDT is number && data.totalPurchasedBDT == 0 &&
+        data.privacyPolicyAccepted == true &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64 &&
+        (
+          (isSignedIn() && customerId == request.auth.uid && data.userId == request.auth.uid) ||
+          (!isSignedIn() && customerId.matches('^ws_req_[a-zA-Z0-9_\\-]{6,64}$') && data.userId == customerId && data.isGuestApplication == true)
+        );
+    }
+
     match /wholesale_customers/{customerId} {
       allow read: if isStaff() || (
         isSignedIn() && (
@@ -521,7 +567,37 @@ service cloud.firestore {
           (resource != null && (resource.data.userId == request.auth.uid || resource.data.id == request.auth.uid))
         )
       );
-      allow write: if isStaff();
+
+      // Only Super Admin can directly create wholesalers, or applicants can submit a validated pending request
+      allow create: if isSuperAdmin() || isValidWholesaleApplication(request.resource.data, customerId);
+
+      // Only Super Admin can approve/reject/activate/suspend/change creditLimit or tier;
+      // Staff may update order ledger totals & non-privileged profile details;
+      // Owner may update their own non-privileged profile fields or re-submit a rejected application to pending.
+      allow update: if isSuperAdmin() || (
+        isStaff() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'wholesaleAccess', 'status', 'creditLimit', 'tier', 'reviewedBy', 'reviewedAt', 'rejectionReason'
+        ])
+      ) || (
+        isSignedIn() &&
+        (request.auth.uid == customerId || (resource != null && resource.data.userId == request.auth.uid)) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'wholesaleAccess', 'creditLimit', 'currentDue', 'totalDue', 'totalPaid',
+          'totalOrders', 'totalWholesalePurchase', 'totalPurchasedBDT', 'tier',
+          'reviewedBy', 'reviewedAt', 'rejectionReason'
+        ]) &&
+        (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
+          (resource.data.status == 'rejected' &&
+           request.resource.data.status == 'pending' &&
+           request.resource.data.wholesaleAccess == false &&
+           request.resource.data.privacyPolicyAccepted == true)
+        )
+      );
+
+      // Only Super Admin can delete a wholesaler
+      allow delete: if isSuperAdmin();
     }
 
     match /wholesale_payments/{paymentId} {

@@ -1,5 +1,7 @@
 import fs from 'fs';
 import path from 'path';
+import { initializeApp, deleteApp } from 'firebase/app';
+import { getFirestore, collection, getDocs, terminate } from 'firebase/firestore';
 import firebaseConfigJson from '../firebase-applet-config.json';
 import { INITIAL_PRODUCTS } from '../src/data/allProducts';
 import { BRAND_SEO_PROFILES } from '../src/data/brandProfiles';
@@ -138,11 +140,29 @@ const SEO_OVERRIDE_FIELDS = [
 const CATALOG_READ_TOKEN = process.env.FIRESTORE_CATALOG_READ_TOKEN || '';
 const REQUIRE_LIVE_CATALOG = process.env.CI === 'true' || process.env.REQUIRE_LIVE_CATALOG === 'true';
 
-async function fetchPublicCollection(collectionName: string, maxPages = 30): Promise<any[]> {
+function normalizeSdkValue(val: any): any {
+  if (val === null || val === undefined) return val;
+  if (typeof val === 'object') {
+    if (typeof val.toDate === 'function') {
+      try {
+        return val.toDate().toISOString();
+      } catch {
+        return undefined;
+      }
+    }
+    if (Array.isArray(val)) return val.map(normalizeSdkValue);
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = normalizeSdkValue(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+async function fetchPublicCollectionViaRest(collectionName: string, maxPages = 30): Promise<any[]> {
   const docs: any[] = [];
   let pageToken = '';
-  let useApiKey = false;
-  let useCatalogToken = false;
   const baseEndpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     PROJECT_ID
   )}/databases/${encodeURIComponent(DATABASE_ID)}/documents/${encodeURIComponent(collectionName)}`;
@@ -150,18 +170,15 @@ async function fetchPublicCollection(collectionName: string, maxPages = 30): Pro
   for (let page = 0; page < maxPages; page++) {
     let json: any;
     let lastError = 'unknown error';
-    // Anonymous public reads are governed by Firestore Rules. Use the existing
-    // web API key only if the endpoint requires it; do not use admin credentials.
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       const qs = new URLSearchParams({ pageSize: '300' });
-      if (useApiKey && API_KEY) qs.set('key', API_KEY);
       if (pageToken) qs.set('pageToken', pageToken);
       const fields = collectionName === 'products' ? PRODUCT_SEO_FIELDS : collectionName === 'seo_pages' ? SEO_OVERRIDE_FIELDS : [];
       for (const field of fields) qs.append('mask.fieldPaths', field);
       try {
         const res = await fetch(`${baseEndpoint}?${qs.toString()}`, {
           signal: AbortSignal.timeout(20000),
-          ...(useCatalogToken ? { headers: { Authorization: `Bearer ${CATALOG_READ_TOKEN}` } } : {}),
+          ...(CATALOG_READ_TOKEN ? { headers: { Authorization: `Bearer ${CATALOG_READ_TOKEN}` } } : {}),
         });
         if (res.ok) {
           json = await res.json();
@@ -170,15 +187,6 @@ async function fetchPublicCollection(collectionName: string, maxPages = 30): Pro
         const errorBody: any = await res.json().catch(() => ({}));
         const reason = String(errorBody?.error?.status || '').replace(/[^A-Z_]/g, '');
         lastError = `HTTP ${res.status} ${reason}`;
-        if (!useCatalogToken && ['products', 'seo_pages'].includes(collectionName) && CATALOG_READ_TOKEN && [401, 403].includes(res.status) && !pageToken) {
-          useCatalogToken = true;
-          useApiKey = false;
-          continue;
-        }
-        if (!useCatalogToken && !useApiKey && API_KEY && [400, 401, 403].includes(res.status) && !pageToken) {
-          useApiKey = true;
-          continue;
-        }
         if (res.status !== 429 && res.status < 500) break;
       } catch (err: any) {
         lastError = String(err?.name || 'FetchError').replace(/[^A-Za-z_]/g, '');
@@ -195,15 +203,67 @@ async function fetchPublicCollection(collectionName: string, maxPages = 30): Pro
   throw new Error(`${collectionName}: pagination limit reached; refusing incomplete catalog`);
 }
 
-async function fetchPublicCollectionsViaRest(): Promise<{
+async function fetchPublicCollectionViaSdk(db: ReturnType<typeof getFirestore>, collectionName: string): Promise<any[]> {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const snap = await Promise.race([
+      getDocs(collection(db, collectionName)),
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error(`${collectionName}: Firestore SDK timeout`)), 20000);
+      }),
+    ]);
+    return snap.docs.map((docSnap) => {
+      const data = normalizeSdkValue(docSnap.data()) || {};
+      return {
+        ...data,
+        id: data.id || docSnap.id,
+      };
+    });
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
+async function fetchPublicCollections(): Promise<{
   products: any[];
   articles: any[];
   seoPages: any[];
   brands: any[];
 }> {
+  const sdkConfig = {
+    ...(firebaseConfigJson as Record<string, any>),
+    projectId: PROJECT_ID,
+    ...(API_KEY ? { apiKey: API_KEY } : {}),
+  };
+
+  let app: ReturnType<typeof initializeApp> | null = null;
+  let db: ReturnType<typeof getFirestore> | null = null;
+
+  try {
+    app = initializeApp(sdkConfig, `seo-prerender-${Date.now()}`);
+    db = getFirestore(app, DATABASE_ID);
+  } catch (err: any) {
+    console.warn('[Prerender SEO] Firestore SDK init failed:', err?.message || err);
+  }
+
   const safeFetch = async (name: string) => {
     try {
-      const data = await fetchPublicCollection(name);
+      let data: any[] | null = null;
+      if (db) {
+        try {
+          data = await fetchPublicCollectionViaSdk(db, name);
+        } catch (sdkErr: any) {
+          if (CATALOG_READ_TOKEN) {
+            data = await fetchPublicCollectionViaRest(name);
+          } else {
+            throw sdkErr;
+          }
+        }
+      } else if (CATALOG_READ_TOKEN) {
+        data = await fetchPublicCollectionViaRest(name);
+      } else {
+        throw new Error('Firestore client unavailable');
+      }
       console.log(`[Prerender SEO] ${name}: ${data.length} live documents`);
       return data;
     } catch (err: any) {
@@ -213,13 +273,22 @@ async function fetchPublicCollectionsViaRest(): Promise<{
     }
   };
 
-  const [products, articles, seoPages, brands] = await Promise.all([
-    safeFetch('products'),
-    safeFetch('educational_articles'),
-    safeFetch('seo_pages'),
-    safeFetch('brands'),
-  ]);
-  return { products, articles, seoPages, brands };
+  try {
+    const [products, articles, seoPages, brands] = await Promise.all([
+      safeFetch('products'),
+      safeFetch('educational_articles'),
+      safeFetch('seo_pages'),
+      safeFetch('brands'),
+    ]);
+    return { products, articles, seoPages, brands };
+  } finally {
+    if (db) {
+      await terminate(db).catch(() => {});
+    }
+    if (app) {
+      await deleteApp(app).catch(() => {});
+    }
+  }
 }
 
 /**
@@ -415,14 +484,14 @@ async function main() {
   let liveBrands: any[] = [];
 
   try {
-    const restData = await fetchPublicCollectionsViaRest().catch((e) => {
-      console.warn('[Prerender SEO] Firestore REST fetch skipped (offline/sandbox):', e?.message || e);
+    const liveData = await fetchPublicCollections().catch((e) => {
+      console.warn('[Prerender SEO] Firestore fetch skipped (offline/sandbox):', e?.message || e);
       return { products: [], articles: [], seoPages: [], brands: [] };
     });
-    liveProducts = restData.products;
-    liveArticles = restData.articles;
-    liveSeoPages = restData.seoPages;
-    liveBrands = restData.brands;
+    liveProducts = liveData.products;
+    liveArticles = liveData.articles;
+    liveSeoPages = liveData.seoPages;
+    liveBrands = liveData.brands;
   } catch (err: any) {
     console.warn('[Prerender SEO] Firestore fetch skipped (offline/sandbox):', err?.message || err);
   }

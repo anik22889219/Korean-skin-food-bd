@@ -1,5 +1,5 @@
 import { Product, InventoryLog, StockMovement, StockReceipt, StockReceiptItem } from '../types';
-import { db, handleFirestoreError, OperationType, sanitizeForFirestore } from './firebase';
+import { auth, db, handleFirestoreError, OperationType, sanitizeForFirestore } from './firebase';
 import { collection, onSnapshot, doc, setDoc, deleteDoc, query, orderBy, limit, startAfter, writeBatch, runTransaction, getDoc, getDocs, where } from 'firebase/firestore';
 import { INITIAL_PRODUCTS } from '../data/allProducts';
 import { normalizeBarcode, findProductByScannedCode } from '../utils/barcode';
@@ -95,63 +95,80 @@ onSnapshot(collection(db, 'products'), (snapshot) => {
   }
 });
 
-// Subscribe to real-time changes in latest 200 inventory logs
-onSnapshot(query(collection(db, 'inventory_logs'), orderBy('createdAt', 'desc'), limit(200)), (snapshot) => {
-  const logs: InventoryLog[] = [];
-  snapshot.forEach((doc) => {
-    logs.push(doc.data() as InventoryLog);
-  });
-  inventoryLogsCache = logs;
-  try {
-    queryClient.setQueryData(queryKeys.inventory.logsRecent(), logs);
-    queryClient.setQueryData(queryKeys.inventory.logs(), logs);
-    queryClient.invalidateQueries({ queryKey: queryKeys.inventory.logsAll() });
-  } catch {
-    // Safe guard
-  }
-}, (err) => {
-  console.warn('[Firebase] inventory_logs onSnapshot warning:', err);
-  if (err?.code === 'permission-denied' || err?.message?.includes('permission') || err?.message?.includes('Permission')) {
-    handleFirestoreError(err, OperationType.GET, 'inventory_logs', false);
-  }
-});
+// Lazy, auth-gated real-time listeners for admin inventory collections (avoids 600+ reads per storefront page load)
+let inventoryLogsListenerStarted = false;
+let stockMovementsListenerStarted = false;
+let stockReceiptsListenerStarted = false;
 
-// Subscribe to real-time changes in latest 200 stock movements
-onSnapshot(query(collection(db, 'stock_movements'), orderBy('createdAt', 'desc'), limit(200)), (snapshot) => {
-  const movements: StockMovement[] = [];
-  snapshot.forEach((docSnap) => {
-    movements.push(docSnap.data() as StockMovement);
+function ensureInventoryLogsListener() {
+  if (inventoryLogsListenerStarted || !auth.currentUser) return;
+  inventoryLogsListenerStarted = true;
+  onSnapshot(query(collection(db, 'inventory_logs'), orderBy('createdAt', 'desc'), limit(50)), (snapshot) => {
+    const logs: InventoryLog[] = [];
+    snapshot.forEach((docSnap) => {
+      logs.push(docSnap.data() as InventoryLog);
+    });
+    inventoryLogsCache = logs;
+    try {
+      queryClient.setQueryData(queryKeys.inventory.logsRecent(), logs);
+      queryClient.setQueryData(queryKeys.inventory.logs(), logs);
+      queryClient.invalidateQueries({ queryKey: queryKeys.inventory.logsAll() });
+    } catch {
+      // Safe guard
+    }
+  }, (err) => {
+    inventoryLogsListenerStarted = false;
+    console.warn('[Firebase] inventory_logs onSnapshot warning:', err?.code || err?.message || err);
+    if (err?.code === 'permission-denied') {
+      handleFirestoreError(err, OperationType.GET, 'inventory_logs', false);
+    }
   });
-  stockMovementsCache = movements;
-  try {
-    queryClient.setQueryData(queryKeys.inventory.movementsRecent(), movements);
-    queryClient.setQueryData(queryKeys.inventory.movements(), movements);
-    queryClient.invalidateQueries({ queryKey: queryKeys.inventory.movementsAll() });
-  } catch {
-    // Safe guard
-  }
-}, (err) => {
-  console.warn('[Firebase] stock_movements onSnapshot warning:', err);
-});
+}
 
-// Subscribe to real-time changes in latest 200 stock receipts
-onSnapshot(query(collection(db, 'stock_receipts'), orderBy('createdAt', 'desc'), limit(200)), (snapshot) => {
-  const receipts: StockReceipt[] = [];
-  snapshot.forEach((docSnap) => {
-    receipts.push(docSnap.data() as StockReceipt);
+function ensureStockMovementsListener() {
+  if (stockMovementsListenerStarted || !auth.currentUser) return;
+  stockMovementsListenerStarted = true;
+  onSnapshot(query(collection(db, 'stock_movements'), orderBy('createdAt', 'desc'), limit(50)), (snapshot) => {
+    const movements: StockMovement[] = [];
+    snapshot.forEach((docSnap) => {
+      movements.push(docSnap.data() as StockMovement);
+    });
+    stockMovementsCache = movements;
+    try {
+      queryClient.setQueryData(queryKeys.inventory.movementsRecent(), movements);
+      queryClient.setQueryData(queryKeys.inventory.movements(), movements);
+      queryClient.invalidateQueries({ queryKey: queryKeys.inventory.movementsAll() });
+    } catch {
+      // Safe guard
+    }
+  }, (err) => {
+    stockMovementsListenerStarted = false;
+    console.warn('[Firebase] stock_movements onSnapshot warning:', err?.code || err?.message || err);
   });
-  stockReceiptsCache = receipts;
-  notifyReceiptSubscribers();
-  try {
-    queryClient.setQueryData(queryKeys.inventory.receiptsRecent(), receipts);
-    queryClient.setQueryData(queryKeys.inventory.receipts(), receipts);
-    queryClient.invalidateQueries({ queryKey: queryKeys.inventory.receiptsAll() });
-  } catch {
-    // Safe guard
-  }
-}, (err) => {
-  console.warn('[Firebase] stock_receipts onSnapshot warning:', err);
-});
+}
+
+function ensureStockReceiptsListener() {
+  if (stockReceiptsListenerStarted || !auth.currentUser) return;
+  stockReceiptsListenerStarted = true;
+  onSnapshot(query(collection(db, 'stock_receipts'), orderBy('createdAt', 'desc'), limit(50)), (snapshot) => {
+    const receipts: StockReceipt[] = [];
+    snapshot.forEach((docSnap) => {
+      receipts.push(docSnap.data() as StockReceipt);
+    });
+    stockReceiptsCache = receipts;
+    notifyReceiptSubscribers();
+    try {
+      queryClient.setQueryData(queryKeys.inventory.receiptsRecent(), receipts);
+      queryClient.setQueryData(queryKeys.inventory.receipts(), receipts);
+      queryClient.invalidateQueries({ queryKey: queryKeys.inventory.receiptsAll() });
+    } catch {
+      // Safe guard
+    }
+  }, (err) => {
+    stockReceiptsListenerStarted = false;
+    console.warn('[Firebase] stock_receipts onSnapshot warning:', err?.code || err?.message || err);
+  });
+}
 
 export const productService = {
   getProducts(): Product[] {
@@ -452,6 +469,7 @@ export const productService = {
   },
 
   getInventoryLogs(): InventoryLog[] {
+    ensureInventoryLogsListener();
     return inventoryLogsCache;
   },
 
@@ -551,6 +569,7 @@ export const productService = {
   },
 
   getStockMovements(): StockMovement[] {
+    ensureStockMovementsListener();
     return stockMovementsCache;
   },
 
@@ -627,10 +646,12 @@ export const productService = {
   },
 
   getStockReceipts(): StockReceipt[] {
+    ensureStockReceiptsListener();
     return stockReceiptsCache;
   },
 
   subscribeStockReceipts(callback: (receipts: StockReceipt[]) => void): () => void {
+    ensureStockReceiptsListener();
     receiptSubscribers.add(callback);
     callback(stockReceiptsCache);
     return () => {
@@ -737,6 +758,25 @@ export const productService = {
         }
 
         // ================= 2. WRITE PHASE =================
+        const cleanSupplier = payload.supplier?.trim() ? payload.supplier.trim().slice(0, 200) : undefined;
+        const cleanBatchNumber = payload.batchNumber?.trim() ? payload.batchNumber.trim().slice(0, 120) : undefined;
+        const cleanNotes = payload.notes?.trim() ? payload.notes.trim().slice(0, 1000) : undefined;
+        const cleanReceivedBy = (payload.receivedBy?.trim() || 'Staff Member').slice(0, 120);
+
+        let safeInvoiceUrl = payload.invoiceImageUrl?.trim() || undefined;
+        if (safeInvoiceUrl && safeInvoiceUrl.startsWith('data:')) {
+          // If a base64 string exceeds 350KB, strip it to avoid exceeding Firestore's 1,048,576 byte document limit
+          if (safeInvoiceUrl.length > 350000) {
+            console.warn('[ProductService] Invoice data URL exceeds 350KB safety limit; omitting raw payload to prevent document size error.');
+            safeInvoiceUrl = undefined;
+          }
+        }
+        // Only store concise hosted URLs (<= 1200 chars) on the Product document to keep product docs lightweight
+        const productInvoiceUrl =
+          safeInvoiceUrl && !safeInvoiceUrl.startsWith('data:') && safeInvoiceUrl.length <= 1200
+            ? safeInvoiceUrl
+            : undefined;
+
         const receiptItems: StockReceiptItem[] = [];
         let totalQuantity = 0;
         let totalCost = 0;
@@ -760,16 +800,31 @@ export const productService = {
             expiryDate: item.expiryDate
           });
 
-          // 1. Update Product Document
+          // 1. Update Product Document with latest stock & POS Stock-In metadata
           const productUpdate: Record<string, any> = {
             stock: newStock,
-            updated_at: nowIso
+            updated_at: nowIso,
+            lastRestockedAt: nowIso,
+            lastStockInReceiptNumber: receiptNumber,
+            lastReceivedBy: cleanReceivedBy
           };
           if (item.importCost !== undefined && item.importCost > 0) {
             productUpdate.importPrice = item.importCost;
           }
           if (item.expiryDate) {
-            productUpdate.expiryDate = item.expiryDate;
+            productUpdate.expiryDate = item.expiryDate.slice(0, 32);
+          }
+          if (cleanSupplier) {
+            productUpdate.supplier = cleanSupplier;
+          }
+          if (cleanBatchNumber) {
+            productUpdate.batchNumber = cleanBatchNumber;
+          }
+          if (cleanNotes) {
+            productUpdate.stockInNotes = cleanNotes;
+          }
+          if (productInvoiceUrl) {
+            productUpdate.lastInvoiceImageUrl = productInvoiceUrl;
           }
           transaction.update(prodRef, productUpdate);
 
@@ -783,8 +838,8 @@ export const productService = {
             quantity: item.quantity,
             previousStock: currentStock,
             newStock,
-            reason: `Stock In Receipt #${receiptNumber} - ${payload.supplier || 'Warehouse Intake'}`,
-            performedBy: payload.receivedBy || 'Staff Member',
+            reason: `Stock In Receipt #${receiptNumber} - ${cleanSupplier || 'Warehouse Intake'}`,
+            performedBy: cleanReceivedBy,
             createdAt: nowIso
           };
           transaction.set(logRef, sanitizeForFirestore(newLog));
@@ -798,32 +853,23 @@ export const productService = {
             quantity: item.quantity, // POSITIVE for stock additions
             type: 'stock_in',
             source: 'MANUAL',
-            performedBy: payload.receivedBy || 'Staff Member',
+            performedBy: cleanReceivedBy,
             previousStock: currentStock,
             newStock,
-            reason: `Stock In #${receiptNumber} (${payload.supplier || 'Receiving'})`,
+            reason: `Stock In #${receiptNumber} (${cleanSupplier || 'Receiving'})`,
             createdAt: nowIso
           };
           transaction.set(movementRef, sanitizeForFirestore(newMovement));
         }
 
         // 4. Write Stock Receipt Voucher
-        let safeInvoiceUrl = payload.invoiceImageUrl?.trim() || undefined;
-        if (safeInvoiceUrl && safeInvoiceUrl.startsWith('data:')) {
-          // If a base64 string exceeds 350KB, strip it to avoid exceeding Firestore's 1,048,576 byte document limit
-          if (safeInvoiceUrl.length > 350000) {
-            console.warn('[ProductService] Invoice data URL exceeds 350KB safety limit; omitting raw payload to prevent document size error.');
-            safeInvoiceUrl = undefined;
-          }
-        }
-
         const receiptData: StockReceipt = {
           id: receiptId,
           receiptNumber,
-          receivedBy: payload.receivedBy || 'Staff Member',
-          supplier: payload.supplier?.trim() || undefined,
-          batchNumber: payload.batchNumber?.trim() || undefined,
-          notes: payload.notes?.trim() || undefined,
+          receivedBy: cleanReceivedBy,
+          supplier: cleanSupplier,
+          batchNumber: cleanBatchNumber,
+          notes: cleanNotes,
           totalQuantity,
           totalItemsCount: receiptItems.length,
           totalCost: totalCost > 0 ? totalCost : undefined,
@@ -837,15 +883,38 @@ export const productService = {
         return receiptData;
       });
 
-      // Synchronize local memory cache after successful commit
+      // Synchronize local memory cache & TanStack Query cache after successful commit
       committedReceipt.items.forEach(ri => {
         const cached = productsCache.find(p => p.id === ri.productId);
         if (cached) {
           cached.stock = ri.newStock;
+          cached.lastRestockedAt = committedReceipt.createdAt;
+          cached.lastStockInReceiptNumber = committedReceipt.receiptNumber;
+          if (committedReceipt.receivedBy) cached.lastReceivedBy = committedReceipt.receivedBy;
           if (ri.importCost) cached.importPrice = ri.importCost;
           if (ri.expiryDate) cached.expiryDate = ri.expiryDate;
+          if (committedReceipt.supplier) cached.supplier = committedReceipt.supplier;
+          if (committedReceipt.batchNumber) cached.batchNumber = committedReceipt.batchNumber;
+          if (committedReceipt.notes) cached.stockInNotes = committedReceipt.notes;
+          if (
+            committedReceipt.invoiceImageUrl &&
+            !committedReceipt.invoiceImageUrl.startsWith('data:') &&
+            committedReceipt.invoiceImageUrl.length <= 1200
+          ) {
+            cached.lastInvoiceImageUrl = committedReceipt.invoiceImageUrl;
+          }
+          try {
+            queryClient.setQueryData(queryKeys.products.detail(cached.id), { ...cached });
+          } catch {
+            // Safe guard
+          }
         }
       });
+      try {
+        queryClient.invalidateQueries({ queryKey: queryKeys.products.lists() });
+      } catch {
+        // Safe guard
+      }
       stockReceiptsCache = [committedReceipt, ...stockReceiptsCache.filter(r => r.id !== committedReceipt.id)];
       notifySubscribers();
       notifyReceiptSubscribers();

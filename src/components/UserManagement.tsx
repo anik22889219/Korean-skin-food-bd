@@ -5,9 +5,9 @@ import { db } from '../services/firebase';
 import { doc, updateDoc, setDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { UserProfile, UserRole } from '../types';
 import { useUsers } from '../hooks/queries/users';
-import { wholesaleService } from '../services/wholesaleService';
 import { authFetch } from '../services/apiClient';
 import { LoyaltyLedgerEntry, userPortalService } from '../services/userPortalService';
+import { Link } from 'react-router-dom';
 import { 
   Users, Search, Filter, UserCheck, Shield, UserPlus, 
   Edit3, Trash2, Award, Mail, Phone, Lock, Sparkles, CheckCircle2, 
@@ -43,7 +43,6 @@ export const UserManagement: React.FC = () => {
   const [formDepartment, setFormDepartment] = useState('');
   const [formLoyaltyPoints, setFormLoyaltyPoints] = useState<number>(0);
   const [formStatus, setFormStatus] = useState<'active' | 'suspended'>('active');
-  const [formWholesaleAccess, setFormWholesaleAccess] = useState<boolean>(false);
   const [selectedWholesaleFilter, setSelectedWholesaleFilter] = useState<'all' | 'wholesale' | 'retail'>('all');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -105,28 +104,6 @@ export const UserManagement: React.FC = () => {
     }
   };
 
-  // Handle Quick Wholesale Access toggle directly in table
-  const handleToggleWholesale = async (targetUid: string, nextStatus: boolean) => {
-    try {
-      const userRef = doc(db, 'users', targetUid);
-      await updateDoc(userRef, { 
-        wholesaleAccess: nextStatus,
-        updatedAt: serverTimestamp() 
-      });
-
-      // Synchronize wholesale_customers collection record
-      await wholesaleService.adminUpdateWholesaleCustomer(targetUid, {
-        wholesaleAccess: nextStatus,
-        status: nextStatus ? 'active' : 'pending'
-      });
-
-      showToast('success', `Wholesale access ${nextStatus ? 'GRANTED' : 'REVOKED'} for user.`);
-    } catch (err) {
-      console.error('Failed to toggle wholesale access:', err);
-      showToast('error', 'Failed to update wholesale access. Check permissions.');
-    }
-  };
-
   // Open edit modal
   const openEditModal = (userItem: UserProfile) => {
     setEditingUser(userItem);
@@ -137,7 +114,6 @@ export const UserManagement: React.FC = () => {
     setFormDepartment(userItem.department || '');
     setFormLoyaltyPoints(userItem.loyaltyPoints || 0);
     setFormStatus(userItem.status || 'active');
-    setFormWholesaleAccess(userItem.wholesaleAccess === true);
   };
 
   // Open Loyalty Ledger modal for a user
@@ -206,7 +182,6 @@ export const UserManagement: React.FC = () => {
         role: formRole,
         department: formDepartment,
         status: formStatus,
-        wholesaleAccess: formWholesaleAccess,
         updatedAt: serverTimestamp()
       });
 
@@ -226,15 +201,6 @@ export const UserManagement: React.FC = () => {
           throw new Error(adjJson.error || 'Profile saved, but loyalty ledger adjustment failed.');
         }
       }
-
-      // Synchronize wholesale_customers collection record
-      await wholesaleService.adminUpdateWholesaleCustomer(editingUser.uid, {
-        name: formName,
-        email: formEmail,
-        phone: formPhone,
-        wholesaleAccess: formWholesaleAccess,
-        status: formWholesaleAccess ? 'active' : formStatus
-      });
 
       showToast('success', `User profile for "${formName}" updated successfully.`);
       setEditingUser(null);
@@ -269,31 +235,11 @@ export const UserManagement: React.FC = () => {
         department: formDepartment.trim(),
         loyaltyPoints: Number(formLoyaltyPoints) || 0,
         status: formStatus,
-        wholesaleAccess: formWholesaleAccess,
+        wholesaleAccess: false,
         createdAt: serverTimestamp(),
       };
 
       await setDoc(newUserRef, newUserData);
-
-      if (formWholesaleAccess) {
-        try {
-          await wholesaleService.adminUpdateWholesaleCustomer(customUid, {
-            id: customUid,
-            userId: customUid,
-            name: formName.trim(),
-            email: formEmail.trim(),
-            phone: formPhone.trim(),
-            wholesaleAccess: true,
-            status: formStatus === 'suspended' ? 'suspended' : 'active',
-            creditLimit: 50000,
-            currentDue: 0,
-            totalPaid: 0,
-            totalPurchasedBDT: 0
-          });
-        } catch (wsErr) {
-          console.warn('Could not create initial wholesale_customers record:', wsErr);
-        }
-      }
 
       showToast('success', `New user "${formName}" added successfully.`);
       setIsAddUserOpen(false);
@@ -331,7 +277,6 @@ export const UserManagement: React.FC = () => {
     setFormDepartment('');
     setFormLoyaltyPoints(0);
     setFormStatus('active');
-    setFormWholesaleAccess(false);
   };
 
   // Filtered users calculation
@@ -739,17 +684,18 @@ export const UserManagement: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Wholesale Access Control */}
+                  {/* Read-only Wholesale Status (Managed exclusively in Wholesale Management by Super Admin) */}
                   <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 p-2.5 rounded-xl border bg-slate-50 border-slate-200/80">
                     <div className="flex items-start sm:items-center gap-1.5 min-w-0 flex-1">
                       <Building2 size={14} className={`shrink-0 mt-0.5 sm:mt-0 ${u.wholesaleAccess ? 'text-amber-600' : 'text-slate-400'}`} />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-[10px] font-black uppercase tracking-wider text-slate-700">
-                            Wholesale Access
+                            Wholesale Status
                           </span>
                           {u.wholesaleAccess && (
-                            <button 
+                            <button
+                              type="button"
                               onClick={() => setLedgerCustomerId(u.uid)}
                               className="px-2 py-0.5 bg-indigo-100 hover:bg-indigo-200 text-indigo-700 text-[10px] rounded-md font-bold cursor-pointer transition"
                             >
@@ -757,25 +703,19 @@ export const UserManagement: React.FC = () => {
                             </button>
                           )}
                         </div>
-
                         <span className={`text-[10px] font-bold block ${u.wholesaleAccess ? 'text-amber-700' : 'text-slate-400'}`}>
-                          {u.wholesaleAccess ? 'Authorized (Tier 1 & 2 Active)' : 'Standard Retail Only'}
+                          {u.wholesaleAccess ? 'Approved Wholesale Partner' : 'Standard Retail Account'}
                         </span>
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleToggleWholesale(u.uid, !u.wholesaleAccess)}
-                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition cursor-pointer border shrink-0 ${
-                        u.wholesaleAccess
-                          ? 'bg-amber-500 text-slate-950 border-amber-500 hover:bg-amber-600 shadow-xs'
-                          : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
-                      }`}
-                      title={u.wholesaleAccess ? 'Click to revoke wholesale pricing' : 'Click to grant wholesale pricing'}
+                    <Link
+                      to="/admin/wholesale"
+                      className="px-2.5 py-1 rounded-lg text-[10px] font-bold text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 transition shrink-0"
+                      title="Wholesale onboarding and approvals are managed exclusively in Wholesale Management by Super Admin"
                     >
-                      {u.wholesaleAccess ? 'Active' : 'Grant'}
-                    </button>
+                      Manage in Wholesale
+                    </Link>
                   </div>
                 </div>
 
@@ -1053,26 +993,12 @@ export const UserManagement: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Wholesale Access Authorization Toggle */}
-                <div className="p-3 bg-amber-50/70 border border-amber-300 rounded-2xl flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Building2 className="text-amber-700 shrink-0" size={18} />
-                    <div>
-                      <span className="text-xs font-black text-slate-900 block">Wholesale Pricing Access</span>
-                      <span className="text-[11px] text-amber-900 font-medium block">
-                        Enable tiered wholesale pricing (1–49 and 50+ units) for this user.
-                      </span>
-                    </div>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={formWholesaleAccess}
-                      onChange={(e) => setFormWholesaleAccess(e.target.checked)}
-                      className="sr-only peer"
-                    />
-                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
-                  </label>
+                {/* Wholesale Governance Notice */}
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-start gap-2.5">
+                  <Lock className="text-slate-500 shrink-0 mt-0.5" size={16} />
+                  <p className="text-[11px] text-slate-600 font-medium leading-relaxed">
+                    Wholesale access cannot be activated from User Management. Partners must apply via <strong className="text-slate-800">Become a Wholesaler</strong> or be created directly in <strong className="text-slate-800">Wholesale Management</strong> by a Super Admin.
+                  </p>
                 </div>
 
                 <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2">
@@ -1188,26 +1114,12 @@ export const UserManagement: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Wholesale Access Authorization Toggle */}
-                <div className="p-3 bg-amber-50/70 border border-amber-300 rounded-2xl flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Building2 className="text-amber-700 shrink-0" size={18} />
-                    <div>
-                      <span className="text-xs font-black text-slate-900 block">Grant Wholesale Pricing</span>
-                      <span className="text-[11px] text-amber-900 font-medium block">
-                        Allow wholesale pricing tiers (1–49 & 50+ units) upon account creation.
-                      </span>
-                    </div>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={formWholesaleAccess}
-                      onChange={(e) => setFormWholesaleAccess(e.target.checked)}
-                      className="sr-only peer"
-                    />
-                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
-                  </label>
+                {/* Wholesale Governance Notice */}
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-start gap-2.5">
+                  <Lock className="text-slate-500 shrink-0 mt-0.5" size={16} />
+                  <p className="text-[11px] text-slate-600 font-medium leading-relaxed">
+                    To onboard a Wholesaler, use <strong className="text-slate-800">Wholesale Management</strong> (Super Admin only) or ask the partner to submit the <strong className="text-slate-800">Become a Wholesaler</strong> form.
+                  </p>
                 </div>
 
                 <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2">

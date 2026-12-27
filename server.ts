@@ -506,7 +506,28 @@ function formatStorefrontAddress(addr: any): string {
   return parts.join(', ');
 }
 
+const GMB_PROFILE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const GMB_QUOTA_BACKOFF_MS = 5 * 60 * 1000; // 5 minutes after quota-exceeded
+let gmbProfileCache: { data: any; expiresAt: number } | null = null;
+let gmbQuotaBackoffUntil = 0;
+
+function isFirestoreQuotaError(err: any): boolean {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || err || '').toLowerCase();
+  return code.includes('resource-exhausted') || msg.includes('quota') || msg.includes('resource_exhausted');
+}
+
 app.get("/api/google-business/reviews", async (req, res) => {
+  const now = Date.now();
+  const forceRefresh = req.query.refresh === "1";
+
+  if (!forceRefresh && gmbProfileCache && gmbProfileCache.expiresAt > now) {
+    return res.json({ success: true, data: gmbProfileCache.data });
+  }
+  if (gmbQuotaBackoffUntil > now) {
+    return res.json({ success: true, data: gmbProfileCache?.data || EMPTY_GOOGLE_BUSINESS_DATA });
+  }
+
   try {
     let rawData: any = null;
     if (db) {
@@ -521,11 +542,17 @@ app.get("/api/google-business/reviews", async (req, res) => {
 
     const sanitized = sanitizeGoogleBusinessProfileDoc(rawData);
     const { _hadLegacyDummy, ...cleanData } = sanitized as any;
+    gmbProfileCache = { data: cleanData, expiresAt: now + GMB_PROFILE_CACHE_TTL_MS };
 
     return res.json({ success: true, data: cleanData });
   } catch (err: any) {
-    console.warn("[GoogleBusiness API] Error fetching profile doc:", err);
-    return res.json({ success: true, data: EMPTY_GOOGLE_BUSINESS_DATA });
+    if (isFirestoreQuotaError(err)) {
+      gmbQuotaBackoffUntil = now + GMB_QUOTA_BACKOFF_MS;
+      console.warn("[GoogleBusiness API] Firestore daily read quota exceeded; serving cached/fallback profile for 5m.");
+    } else {
+      console.warn("[GoogleBusiness API] Error fetching profile doc:", err?.message || err);
+    }
+    return res.json({ success: true, data: gmbProfileCache?.data || EMPTY_GOOGLE_BUSINESS_DATA });
   }
 });
 
@@ -8100,6 +8127,7 @@ app.get("/api/wholesale/orders", verifyStaffOrWholesaleAuth, async (req, res) =>
       orders = orders.filter((o) => (
         o.customer?.userId === targetUserId ||
         o.customer?.wholesaleCustomerId === targetUserId ||
+        o.wholesaleCustomerId === targetUserId ||
         o.userId === targetUserId ||
         o.customerId === targetUserId
       ));

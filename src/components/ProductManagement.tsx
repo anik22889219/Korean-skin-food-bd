@@ -31,7 +31,8 @@ import {
   Barcode, ShieldAlert, Check, RefreshCw, Camera, Tag, Info,
   LayoutGrid, List, Package, AlertTriangle, Layers, Copy, DollarSign, ArrowUpDown,
   Globe, FileText, Sparkles, Banknote, Download, FileSpreadsheet, Box, SlidersHorizontal,
-  Filter, Droplets, Droplet, Target, ChevronDown, ChevronUp, CheckCircle2
+  Filter, Droplets, Droplet, Target, ChevronDown, ChevronUp, CheckCircle2,
+  Calendar, Building2, User, ExternalLink
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -57,6 +58,20 @@ const SINGLE_CATEGORIES = [
   'Spot Treatment',
   'Makeup & Tone-Up'
 ];
+
+const getExpiryBadgeInfo = (expiryDate?: string): { label: string; tone: 'expired' | 'soon' | 'ok' } | null => {
+  if (!expiryDate || !expiryDate.trim()) return null;
+  const parsed = new Date(`${expiryDate.trim()}T00:00:00`);
+  if (isNaN(parsed.getTime())) {
+    return { label: expiryDate.trim(), tone: 'ok' };
+  }
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const diffDays = Math.ceil((parsed.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  if (diffDays < 0) return { label: `Expired (${expiryDate.trim()})`, tone: 'expired' };
+  if (diffDays <= 60) return { label: `Exp in ${diffDays}d (${expiryDate.trim()})`, tone: 'soon' };
+  return { label: `Exp: ${expiryDate.trim()}`, tone: 'ok' };
+};
 
 export const ProductManagement: React.FC = () => {
   const navigate = useNavigate();
@@ -1114,7 +1129,13 @@ export const ProductManagement: React.FC = () => {
       barcode: '',
       barcodeNormalized: '',
       sku: '',
-      lowStockThreshold: 5
+      lowStockThreshold: 5,
+      expiryDate: '',
+      supplier: '',
+      batchNumber: '',
+      lastReceivedBy: '',
+      stockInNotes: '',
+      lastInvoiceImageUrl: ''
     } as any);
   };
 
@@ -1130,7 +1151,13 @@ export const ProductManagement: React.FC = () => {
       metaDescription: np.metaDescription || '',
       cashPrice: np.cashPrice,
       sku: np.sku || '',
-      lowStockThreshold: np.lowStockThreshold ?? 5
+      lowStockThreshold: np.lowStockThreshold ?? 5,
+      expiryDate: np.expiryDate || '',
+      supplier: np.supplier || '',
+      batchNumber: np.batchNumber || '',
+      lastReceivedBy: np.lastReceivedBy || '',
+      stockInNotes: np.stockInNotes || '',
+      lastInvoiceImageUrl: np.lastInvoiceImageUrl || ''
     });
   };
 
@@ -1207,6 +1234,12 @@ export const ProductManagement: React.FC = () => {
       const cleanMetaTitle = (editingProduct.metaTitle || editingProduct.seoTitle || '').trim();
       const cleanMetaDesc = (editingProduct.metaDescription || '').trim();
       const cleanAltText = (editingProduct.imageAltText || editingProduct.altText || '').trim();
+      const cleanExpiryDate = (editingProduct.expiryDate || '').trim().slice(0, 32) || undefined;
+      const cleanSupplier = (editingProduct.supplier || '').trim().slice(0, 200) || undefined;
+      const cleanBatchNumber = (editingProduct.batchNumber || '').trim().slice(0, 120) || undefined;
+      const cleanLastReceivedBy = (editingProduct.lastReceivedBy || '').trim().slice(0, 120) || undefined;
+      const cleanStockInNotes = (editingProduct.stockInNotes || '').trim().slice(0, 1000) || undefined;
+      const cleanLastInvoiceImageUrl = (editingProduct.lastInvoiceImageUrl || '').trim().slice(0, 1200) || undefined;
 
       const updatedProd: Product = {
         ...editingProduct,
@@ -1225,7 +1258,13 @@ export const ProductManagement: React.FC = () => {
         altText: cleanAltText,
         brand: normBrand,
         barcode: rawBc,
-        barcodeNormalized: normBc
+        barcodeNormalized: normBc,
+        expiryDate: cleanExpiryDate,
+        supplier: cleanSupplier,
+        batchNumber: cleanBatchNumber,
+        lastReceivedBy: cleanLastReceivedBy,
+        stockInNotes: cleanStockInNotes,
+        lastInvoiceImageUrl: cleanLastInvoiceImageUrl
       };
 
       if (updatedProd.brand) {
@@ -2416,6 +2455,28 @@ export const ProductManagement: React.FC = () => {
                           {p.stock} units
                         </span>
                       </div>
+
+                      {(() => {
+                        const expInfo = getExpiryBadgeInfo(p.expiryDate);
+                        if (!expInfo) return null;
+                        return (
+                          <div className="flex items-center justify-between text-[10px] pt-1 border-t border-slate-200/60">
+                            <span className="text-slate-500 font-bold flex items-center gap-1">
+                              <Calendar size={10} />
+                              <span>Expiry</span>
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded-md font-mono font-bold text-[9px] ${
+                              expInfo.tone === 'expired'
+                                ? 'bg-rose-100 text-rose-800'
+                                : expInfo.tone === 'soon'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-slate-200/70 text-slate-700'
+                            }`}>
+                              {expInfo.label}
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
 
                   </div>
@@ -2559,6 +2620,21 @@ export const ProductManagement: React.FC = () => {
                         }`}>
                           {p.stock} units
                         </span>
+                        {(() => {
+                          const expInfo = getExpiryBadgeInfo(p.expiryDate);
+                          if (!expInfo) return null;
+                          return (
+                            <span className={`mt-1 block w-fit px-1.5 py-0.5 rounded font-mono font-bold text-[9px] ${
+                              expInfo.tone === 'expired'
+                                ? 'bg-rose-100 text-rose-800'
+                                : expInfo.tone === 'soon'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}>
+                              {expInfo.label}
+                            </span>
+                          );
+                        })()}
                       </td>
 
                       {/* Retail Price */}
@@ -2729,6 +2805,68 @@ export const ProductManagement: React.FC = () => {
                           {selectedProductForPopup.stock} Units
                         </span>
                       </div>
+
+                      {(selectedProductForPopup.expiryDate ||
+                        selectedProductForPopup.batchNumber ||
+                        selectedProductForPopup.supplier ||
+                        selectedProductForPopup.lastReceivedBy ||
+                        selectedProductForPopup.lastStockInReceiptNumber ||
+                        selectedProductForPopup.stockInNotes ||
+                        selectedProductForPopup.lastInvoiceImageUrl) && (
+                        <div className="col-span-2 sm:col-span-3 pt-2 border-t border-gray-200/60 grid grid-cols-2 gap-2 text-[10px]">
+                          {selectedProductForPopup.expiryDate && (
+                            <div>
+                              <span className="text-[9px] text-gray-400 block uppercase font-bold">Expired Date</span>
+                              <span className="font-mono font-bold text-emerald-700">{selectedProductForPopup.expiryDate}</span>
+                            </div>
+                          )}
+                          {selectedProductForPopup.batchNumber && (
+                            <div>
+                              <span className="text-[9px] text-gray-400 block uppercase font-bold">Batch / Lot #</span>
+                              <span className="font-mono font-bold text-slate-700">{selectedProductForPopup.batchNumber}</span>
+                            </div>
+                          )}
+                          {selectedProductForPopup.supplier && (
+                            <div>
+                              <span className="text-[9px] text-gray-400 block uppercase font-bold">Supplier</span>
+                              <span className="font-semibold text-slate-700">{selectedProductForPopup.supplier}</span>
+                            </div>
+                          )}
+                          {selectedProductForPopup.lastReceivedBy && (
+                            <div>
+                              <span className="text-[9px] text-gray-400 block uppercase font-bold">Last Received By</span>
+                              <span className="font-semibold text-slate-700">{selectedProductForPopup.lastReceivedBy}</span>
+                            </div>
+                          )}
+                          {selectedProductForPopup.lastStockInReceiptNumber && (
+                            <div className="col-span-2 flex items-center justify-between bg-emerald-50/70 px-2 py-1 rounded-lg border border-emerald-100">
+                              <span className="text-[9px] font-bold text-emerald-800">
+                                Last POS Stock-In: #{selectedProductForPopup.lastStockInReceiptNumber}
+                                {selectedProductForPopup.lastRestockedAt
+                                  ? ` • ${new Date(selectedProductForPopup.lastRestockedAt).toLocaleDateString()}`
+                                  : ''}
+                              </span>
+                              {selectedProductForPopup.lastInvoiceImageUrl && /^https?:\/\//i.test(selectedProductForPopup.lastInvoiceImageUrl) && (
+                                <a
+                                  href={selectedProductForPopup.lastInvoiceImageUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[9px] font-bold text-sky-700 hover:underline flex items-center gap-0.5"
+                                >
+                                  <span>Invoice</span>
+                                  <ExternalLink size={10} />
+                                </a>
+                              )}
+                            </div>
+                          )}
+                          {selectedProductForPopup.stockInNotes && (
+                            <div className="col-span-2">
+                              <span className="text-[9px] text-gray-400 block uppercase font-bold">Intake Notes</span>
+                              <p className="text-[11px] text-slate-600 leading-snug">{selectedProductForPopup.stockInNotes}</p>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -3158,6 +3296,171 @@ export const ProductManagement: React.FC = () => {
                     />
                     <span className="text-[9px] text-gray-400 block mt-0.5">Triggers low stock alert when quantity drops below this</span>
                   </div>
+                </div>
+              </div>
+
+              {/* 1B: Expired Date & POS Stock-In Batch Details (Optional — Auto-synced from POS Stock In) */}
+              <div className="bg-emerald-50/25 p-4 rounded-2xl border border-emerald-200/70 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <Calendar size={14} className="text-emerald-600" />
+                    <span>Expired Date &amp; POS Stock-In Info</span>
+                  </span>
+                  <span className="text-[10px] text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+                    Optional • POS Synced
+                  </span>
+                </div>
+
+                {(editingProduct.lastStockInReceiptNumber || editingProduct.lastRestockedAt) && (
+                  <div className="flex items-center justify-between gap-2 flex-wrap bg-white/90 px-3 py-1.5 rounded-xl border border-emerald-100 text-[10px] text-emerald-800">
+                    <span className="font-bold">
+                      Last POS Stock-In:{' '}
+                      {editingProduct.lastStockInReceiptNumber ? `#${editingProduct.lastStockInReceiptNumber}` : 'Synced'}
+                    </span>
+                    {editingProduct.lastRestockedAt && (
+                      <span className="font-mono text-slate-500">
+                        {new Date(editingProduct.lastRestockedAt).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Expired Date */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-gray-700 font-extrabold text-[11px] flex items-center gap-1">
+                        <Calendar size={11} className="text-emerald-600" />
+                        <span>Expired Date (Optional)</span>
+                      </label>
+                      {editingProduct.expiryDate && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingProduct({ ...editingProduct, expiryDate: '' })}
+                          className="text-[10px] text-slate-400 hover:text-rose-600 font-bold cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="date"
+                      value={editingProduct.expiryDate || ''}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, expiryDate: e.target.value })}
+                      className="w-full bg-white text-gray-900 px-3 py-2 rounded-xl border border-emerald-200 outline-none focus:border-emerald-500 font-mono font-bold text-xs shadow-xs"
+                    />
+                    {(() => {
+                      const badge = getExpiryBadgeInfo(editingProduct.expiryDate);
+                      if (!badge) {
+                        return <span className="text-[9px] text-gray-400 block mt-0.5">Auto-updated when receiving stock in POS</span>;
+                      }
+                      return (
+                        <span className={`text-[9px] font-bold block mt-0.5 ${
+                          badge.tone === 'expired'
+                            ? 'text-rose-600'
+                            : badge.tone === 'soon'
+                            ? 'text-amber-600'
+                            : 'text-emerald-700'
+                        }`}>
+                          {badge.label}
+                        </span>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Batch / Container / Invoice # */}
+                  <div>
+                    <label className="block text-gray-700 font-extrabold text-[11px] mb-1 flex items-center gap-1">
+                      <Barcode size={11} className="text-emerald-600" />
+                      <span>Batch / Lot / Invoice # (Optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      placeholder="e.g. LOT-2026-KR09"
+                      value={editingProduct.batchNumber || ''}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, batchNumber: e.target.value })}
+                      className="w-full bg-white text-gray-900 px-3 py-2 rounded-xl border border-emerald-200 outline-none focus:border-emerald-500 font-mono text-xs shadow-xs"
+                    />
+                    <span className="text-[9px] text-gray-400 block mt-0.5">Shipment batch or lot number from POS intake</span>
+                  </div>
+
+                  {/* Supplier / Distributor */}
+                  <div>
+                    <label className="block text-gray-700 font-extrabold text-[11px] mb-1 flex items-center gap-1">
+                      <Building2 size={11} className="text-emerald-600" />
+                      <span>Supplier / Distributor (Optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      placeholder="e.g. Seoul Beauty Export Inc."
+                      value={editingProduct.supplier || ''}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, supplier: e.target.value })}
+                      className="w-full bg-white text-gray-900 px-3 py-2 rounded-xl border border-emerald-200 outline-none focus:border-emerald-500 text-xs shadow-xs"
+                    />
+                  </div>
+
+                  {/* Last Received By */}
+                  <div>
+                    <label className="block text-gray-700 font-extrabold text-[11px] mb-1 flex items-center gap-1">
+                      <User size={11} className="text-emerald-600" />
+                      <span>Last Received By (Optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      placeholder="e.g. Warehouse Admin / Staff name"
+                      value={editingProduct.lastReceivedBy || ''}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, lastReceivedBy: e.target.value })}
+                      className="w-full bg-white text-gray-900 px-3 py-2 rounded-xl border border-emerald-200 outline-none focus:border-emerald-500 text-xs shadow-xs"
+                    />
+                  </div>
+                </div>
+
+                {/* Shipment Invoice Document URL */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-gray-700 font-extrabold text-[11px] flex items-center gap-1">
+                      <FileText size={11} className="text-emerald-600" />
+                      <span>Shipment Invoice URL (Optional)</span>
+                    </label>
+                    {editingProduct.lastInvoiceImageUrl && /^https?:\/\//i.test(editingProduct.lastInvoiceImageUrl.trim()) && (
+                      <a
+                        href={editingProduct.lastInvoiceImageUrl.trim()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[10px] font-bold text-sky-700 hover:underline flex items-center gap-0.5"
+                      >
+                        <span>View Invoice</span>
+                        <ExternalLink size={10} />
+                      </a>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={1200}
+                    placeholder="https://res.cloudinary.com/... (auto-filled on POS Stock-In)"
+                    value={editingProduct.lastInvoiceImageUrl || ''}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, lastInvoiceImageUrl: e.target.value })}
+                    className="w-full bg-white text-gray-900 px-3 py-2 rounded-xl border border-emerald-200 outline-none focus:border-emerald-500 font-mono text-xs shadow-xs"
+                  />
+                </div>
+
+                {/* Intake Notes / Inspection Remarks */}
+                <div>
+                  <label className="block text-gray-700 font-extrabold text-[11px] mb-1 flex items-center gap-1">
+                    <FileText size={11} className="text-emerald-600" />
+                    <span>Intake Notes / Inspection Remarks (Optional)</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={1000}
+                    placeholder="e.g. Air freight shipment received in perfect condition."
+                    value={editingProduct.stockInNotes || ''}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, stockInNotes: e.target.value })}
+                    className="w-full bg-white text-gray-900 px-3 py-2 rounded-xl border border-emerald-200 outline-none focus:border-emerald-500 text-xs shadow-xs"
+                  />
                 </div>
               </div>
 

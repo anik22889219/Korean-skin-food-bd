@@ -29,7 +29,8 @@ const ROUTE_PRESETS: Array<{ label: string; to: string }> = [
   { label: 'Contact Us (/contact-us)', to: '/contact-us' },
   { label: 'Privacy Policy (/privacy-policy)', to: '/privacy-policy' },
   { label: 'Terms of Service (/terms-of-service)', to: '/terms-of-service' },
-  { label: 'Wholesale Portal (/wholesale)', to: '/wholesale' },
+  { label: 'Become a Wholesaler (/become-a-wholesaler)', to: '/become-a-wholesaler' },
+  { label: 'Wholesale Dashboard (/wholesale)', to: '/wholesale' },
   { label: 'My Profile & Orders (/profile)', to: '/profile' },
   { label: 'Sign In / Login (/login)', to: '/login' },
 ];

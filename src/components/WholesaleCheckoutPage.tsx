@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { 
   Building2, ShoppingBag, Truck, PackageCheck, AlertCircle, CheckCircle2, 
   Trash2, Plus, Minus, ArrowLeft, Sparkles, ShieldCheck, 
@@ -17,7 +17,7 @@ import { WholesalePortalPageThemeSettings } from '../types/theme';
 
 export const WholesaleCheckoutPage: React.FC = () => {
   const navigate = useNavigate();
-  const { user, profile } = useAuth();
+  const { user, profile, loading: authLoading } = useAuth();
   const {
     cart,
     addToWholesaleCart,
@@ -85,9 +85,7 @@ export const WholesaleCheckoutPage: React.FC = () => {
   const wholesalerMargin = parsedCodPrice > 0 ? parsedCodPrice - wholesaleSubtotal : 0;
   const isCodBelowCost = parsedCodPrice > 0 && parsedCodPrice < wholesaleSubtotal;
 
-  const isWholesaleAuthorized =
-    profile?.wholesaleAccess === true ||
-    ['admin', 'super_admin', 'inventory_manager', 'hr'].includes(profile?.role || '');
+  const isWholesaleAuthorized = profile?.wholesaleAccess === true;
 
   // Clear specific validation error on change
   const handleCodChange = (field: keyof typeof codForm, value: string) => {
@@ -111,6 +109,21 @@ export const WholesaleCheckoutPage: React.FC = () => {
       });
     }
   };
+
+  if (authLoading || (user && !profile)) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-10 h-10 border-4 border-pink-200 border-t-[#E91E8C] rounded-full animate-spin" />
+          <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Verifying Wholesale Access...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user || !isWholesaleAuthorized) {
+    return <Navigate to="/become-a-wholesaler" replace />;
+  }
 
   return (
     <div className="min-h-screen bg-slate-50/60 py-8 px-4 sm:px-6 lg:px-8">

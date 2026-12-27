@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { WholesaleCustomer } from '../types';
 import { wholesaleService, isValidPhoneNumber, isValidUrl, formatUrl } from '../services/wholesaleService';
+import { useAuth } from '../context/AuthContext';
 import { 
   X, 
   Building2, 
@@ -19,7 +20,8 @@ import {
   CheckCircle2, 
   AlertCircle,
   Save,
-  HelpCircle
+  HelpCircle,
+  Lock
 } from 'lucide-react';
 
 interface WholesaleCustomerEditModalProps {
@@ -35,6 +37,7 @@ export function WholesaleCustomerEditModal({
   customer,
   onCustomerUpdated
 }: WholesaleCustomerEditModalProps) {
+  const { isSuperAdmin } = useAuth();
   const [activeTab, setActiveTab] = useState<'basic' | 'business' | 'financial'>('basic');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -57,7 +60,7 @@ export function WholesaleCustomerEditModal({
     websiteUrl: '',
     tradeLicenseNumber: '',
     creditLimit: 0,
-    status: 'active' as 'active' | 'pending' | 'suspended',
+    status: 'active' as WholesaleCustomer['status'],
     wholesaleAccess: true,
     tier: 'standard',
     notes: ''
@@ -174,11 +177,15 @@ export function WholesaleCustomerEditModal({
         whatsappNumber: formData.whatsappNumber.trim(),
         websiteUrl: formData.websiteUrl ? formatUrl(formData.websiteUrl) : '',
         tradeLicenseNumber: formData.tradeLicenseNumber.trim(),
-        creditLimit: Number(formData.creditLimit) || 0,
-        status: formData.status,
-        wholesaleAccess: formData.wholesaleAccess,
-        tier: formData.tier,
-        notes: formData.notes.trim()
+        notes: formData.notes.trim(),
+        ...(isSuperAdmin
+          ? {
+              creditLimit: Number(formData.creditLimit) || 0,
+              status: formData.status,
+              wholesaleAccess: formData.wholesaleAccess,
+              tier: formData.tier
+            }
+          : {})
       };
 
       await wholesaleService.adminUpdateWholesaleCustomer(customer.id, payload);
@@ -203,21 +210,21 @@ export function WholesaleCustomerEditModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh] animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-6">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-200">
         
         {/* Header */}
-        <div className="px-6 py-5 border-b border-slate-200 flex items-center justify-between bg-slate-50/50">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600">
-              <Building2 size={20} />
+        <div className="px-4 sm:px-6 py-4 sm:py-5 border-b border-slate-200 flex items-start sm:items-center justify-between gap-3 bg-slate-50/50">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
+              <Building2 size={18} />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-xl font-bold text-slate-900">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <h2 className="text-base sm:text-xl font-bold text-slate-900 truncate">
                   Edit Wholesaler Profile
                 </h2>
-                <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
+                <span className={`text-[10px] sm:text-xs font-semibold px-2 py-0.5 rounded-full shrink-0 ${
                   formData.status === 'active' 
                     ? 'bg-emerald-100 text-emerald-800' 
                     : formData.status === 'pending'
@@ -227,61 +234,64 @@ export function WholesaleCustomerEditModal({
                   {formData.status.toUpperCase()}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 font-medium">
+              <p className="text-xs text-slate-500 font-medium truncate">
                 {customer.businessName || customer.name} · ID: <span className="font-mono">{customer.id.slice(0, 10)}...</span>
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
+            className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-xl transition-colors shrink-0"
           >
             <X size={20} />
           </button>
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex border-b border-slate-200 bg-white px-6 gap-2">
+        <div className="grid grid-cols-3 sm:flex border-b border-slate-200 bg-white px-2 sm:px-6 gap-1 sm:gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('basic')}
-            className={`py-3 px-4 text-sm font-bold border-b-2 transition-colors flex items-center gap-2 ${
+            className={`py-2.5 sm:py-3 px-2 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition-colors flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 min-w-0 ${
               activeTab === 'basic'
                 ? 'border-indigo-600 text-indigo-600'
                 : 'border-transparent text-slate-500 hover:text-slate-900'
             }`}
           >
-            <User size={16} />
-            Contact & Owner
+            <User size={15} className="shrink-0" />
+            <span className="sm:hidden truncate">Contact</span>
+            <span className="hidden sm:inline">Contact & Owner</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('business')}
-            className={`py-3 px-4 text-sm font-bold border-b-2 transition-colors flex items-center gap-2 ${
+            className={`py-2.5 sm:py-3 px-2 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition-colors flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 min-w-0 ${
               activeTab === 'business'
                 ? 'border-indigo-600 text-indigo-600'
                 : 'border-transparent text-slate-500 hover:text-slate-900'
             }`}
           >
-            <Building2 size={16} />
-            Business & Channels
+            <Building2 size={15} className="shrink-0" />
+            <span className="sm:hidden truncate">Business</span>
+            <span className="hidden sm:inline">Business & Channels</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('financial')}
-            className={`py-3 px-4 text-sm font-bold border-b-2 transition-colors flex items-center gap-2 ${
+            className={`py-2.5 sm:py-3 px-2 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition-colors flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 min-w-0 ${
               activeTab === 'financial'
                 ? 'border-indigo-600 text-indigo-600'
                 : 'border-transparent text-slate-500 hover:text-slate-900'
             }`}
           >
-            <CreditCard size={16} />
-            Status & Credit Rules
+            <CreditCard size={15} className="shrink-0" />
+            <span className="sm:hidden truncate">Credit</span>
+            <span className="hidden sm:inline">Status & Credit Rules</span>
           </button>
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-6">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 sm:space-y-6">
           
           {/* Alerts */}
           {errorMessage && (
@@ -545,23 +555,30 @@ export function WholesaleCustomerEditModal({
             </div>
           )}
 
-          {/* TAB 3: Financial & Status Controls (Admin privileged) */}
+          {/* TAB 3: Financial & Status Controls (Super Admin privileged) */}
           {activeTab === 'financial' && (
             <div className="space-y-5 animate-in fade-in duration-150">
-              
+              {!isSuperAdmin && (
+                <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-center gap-2.5 text-xs font-bold text-amber-900">
+                  <Lock size={15} className="shrink-0 text-amber-700" />
+                  <span>Only Super Admin can change Wholesale Access, Account Status, Pricing Tier, or Credit Limit.</span>
+                </div>
+              )}
+
               {/* Access & Status */}
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-3">
                   <div>
                     <span className="text-sm font-bold text-slate-900 block">Wholesale Catalog Access</span>
                     <span className="text-xs text-slate-500">Allow this user to access the wholesale pricing and ordering portal</span>
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleToggleAccess(!formData.wholesaleAccess)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                    disabled={!isSuperAdmin}
+                    onClick={() => isSuperAdmin && handleToggleAccess(!formData.wholesaleAccess)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
                       formData.wholesaleAccess ? 'bg-indigo-600' : 'bg-slate-300'
-                    }`}
+                    } ${isSuperAdmin ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}
                   >
                     <span
                       className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
@@ -580,11 +597,13 @@ export function WholesaleCustomerEditModal({
                       name="status"
                       value={formData.status}
                       onChange={handleChange}
-                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-600 transition-all"
+                      disabled={!isSuperAdmin}
+                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-600 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
                     >
                       <option value="active">Active (Full access)</option>
                       <option value="pending">Pending Verification</option>
                       <option value="suspended">Suspended / Blocked</option>
+                      <option value="rejected">Rejected</option>
                     </select>
                   </div>
 
@@ -596,7 +615,8 @@ export function WholesaleCustomerEditModal({
                       name="tier"
                       value={formData.tier}
                       onChange={handleChange}
-                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-600 transition-all"
+                      disabled={!isSuperAdmin}
+                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-600 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
                     >
                       <option value="standard">Standard Tier (1-49 vs 50+)</option>
                       <option value="silver">Silver Tier Partner</option>
@@ -620,9 +640,10 @@ export function WholesaleCustomerEditModal({
                       name="creditLimit"
                       value={formData.creditLimit}
                       onChange={handleChange}
+                      disabled={!isSuperAdmin}
                       min="0"
                       step="500"
-                      className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-bold text-slate-900 focus:bg-white focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-600 transition-all tabular-nums"
+                      className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-bold text-slate-900 focus:bg-white focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-600 transition-all tabular-nums disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1">
@@ -664,35 +685,35 @@ export function WholesaleCustomerEditModal({
         </form>
 
         {/* Footer Actions */}
-        <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-slate-200 bg-slate-50 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
           <button
             type="button"
             onClick={onClose}
             disabled={isSubmitting}
-            className="px-4 py-2.5 text-sm font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-200/60 rounded-xl transition-colors"
+            className="w-full sm:w-auto px-4 py-2.5 text-sm font-semibold text-slate-600 hover:text-slate-800 bg-white sm:bg-transparent border border-slate-200 sm:border-transparent hover:bg-slate-200/60 rounded-xl transition-colors"
           >
             Cancel
           </button>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 w-full sm:w-auto">
             {activeTab !== 'financial' && (
               <button
                 type="button"
                 onClick={() => setActiveTab(activeTab === 'basic' ? 'business' : 'financial')}
-                className="px-4 py-2.5 text-sm font-semibold text-indigo-600 hover:bg-indigo-50 rounded-xl transition-colors"
+                className="flex-1 sm:flex-none px-3.5 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold text-indigo-600 bg-indigo-50/70 sm:bg-transparent hover:bg-indigo-50 rounded-xl transition-colors whitespace-nowrap"
               >
-                Next Section →
+                Next →
               </button>
             )}
             <button
               type="button"
               onClick={handleSubmit}
               disabled={isSubmitting}
-              className="px-6 py-2.5 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-xl transition-all shadow-md shadow-indigo-600/20 flex items-center gap-2"
+              className="flex-1 sm:flex-none px-4 sm:px-6 py-2.5 text-xs sm:text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-xl transition-all shadow-md shadow-indigo-600/20 flex items-center justify-center gap-2 whitespace-nowrap"
             >
               {isSubmitting ? (
                 <>
                   <Loader2 size={16} className="animate-spin" />
-                  Saving Changes...
+                  Saving...
                 </>
               ) : (
                 <>

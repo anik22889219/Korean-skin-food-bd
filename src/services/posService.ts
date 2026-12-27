@@ -299,98 +299,91 @@ function notifyOrderSubscribers() {
   });
 }
 
-onSnapshot(query(collection(db, 'draft_orders'), orderBy('createdAt', 'desc'), limit(200)), (snapshot) => {
-  const drafts: Order[] = [];
-  snapshot.forEach((doc) => {
-    drafts.push(doc.data() as Order);
-  });
-  draftOrdersCache = drafts;
-  try {
-    queryClient.setQueryData(queryKeys.orders.draftsRecent(), drafts);
-    queryClient.setQueryData(queryKeys.orders.drafts(), drafts);
-  } catch {
-    // Safe guard
-  }
-}, (err) => {
-  console.warn('[Firebase] draft_orders onSnapshot warning:', err);
-});
+// Lazy, auth-gated POS/Admin real-time listeners (avoids 700+ reads per storefront page load)
+let posListenersStarted = false;
 
-onSnapshot(query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(200)), (snapshot) => {
-  const ords: Order[] = [];
-  snapshot.forEach((docSnap) => {
-    const raw = docSnap.data() as Order;
-    const normOrder: Order = {
-      ...raw,
-      id: docSnap.id || raw.id,
-      order_source: raw.order_source || (raw.sessionType === 'POS' ? 'POS' : 'WEBSITE'),
-      stock_deducted: raw.stock_deducted ?? (raw.status === 'delivered' || raw.status === 'processing' || raw.status === 'shipped'),
-      items: (raw.items || []).map(item => ({
-        ...item,
-        scannedQuantity: item.scannedQuantity ?? (raw.status === 'delivered' ? item.quantity : 0)
-      }))
-    };
-    ords.push(normOrder);
-  });
-  if (ords.length > 0) {
-    retailOrdersCache = ords;
-    rebuildAndPublishOrders();
-  }
-}, (err) => {
-  console.warn('[Firebase] orders onSnapshot warning:', err);
-  if (err?.code === 'permission-denied' || err?.message?.includes('permission') || err?.message?.includes('Permission')) {
-    handleFirestoreError(err, OperationType.GET, 'orders', false);
-  }
-});
+function ensurePosRealtimeListeners() {
+  if (posListenersStarted || !auth.currentUser) return;
+  posListenersStarted = true;
 
-// Real-time synchronization for Wholesale Orders
-onSnapshot(query(collection(db, 'wholesale_orders'), orderBy('createdAt', 'desc'), limit(200)), (snapshot) => {
-  const wsOrds: Order[] = [];
-  snapshot.forEach((docSnap) => {
-    const raw = { id: docSnap.id, ...docSnap.data() };
-    const normOrder = mapWholesaleOrderToOrder(raw);
-    wsOrds.push(normOrder);
+  onSnapshot(query(collection(db, 'draft_orders'), orderBy('createdAt', 'desc'), limit(50)), (snapshot) => {
+    const drafts: Order[] = [];
+    snapshot.forEach((docSnap) => {
+      drafts.push(docSnap.data() as Order);
+    });
+    draftOrdersCache = drafts;
+    try {
+      queryClient.setQueryData(queryKeys.orders.draftsRecent(), drafts);
+      queryClient.setQueryData(queryKeys.orders.drafts(), drafts);
+    } catch {
+      // Safe guard
+    }
+  }, (err) => {
+    console.warn('[Firebase] draft_orders onSnapshot warning:', err?.code || err?.message || err);
   });
-  wholesaleOrdersCache = wsOrds;
-  rebuildAndPublishOrders();
-}, (err) => {
-  console.warn('[Firebase] wholesale_orders onSnapshot warning:', err);
-  if (err?.code === 'permission-denied' || err?.message?.includes('permission') || err?.message?.includes('Permission')) {
-    handleFirestoreError(err, OperationType.GET, 'wholesale_orders', false);
-  }
-});
 
-// Initial fast bootstrap of wholesale orders
-getDocs(query(collection(db, 'wholesale_orders'), orderBy('createdAt', 'desc'), limit(100))).then((snapshot) => {
-  if (!snapshot.empty) {
+  onSnapshot(query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(100)), (snapshot) => {
+    const ords: Order[] = [];
+    snapshot.forEach((docSnap) => {
+      const raw = docSnap.data() as Order;
+      const normOrder: Order = {
+        ...raw,
+        id: docSnap.id || raw.id,
+        order_source: raw.order_source || (raw.sessionType === 'POS' ? 'POS' : 'WEBSITE'),
+        stock_deducted: raw.stock_deducted ?? (raw.status === 'delivered' || raw.status === 'processing' || raw.status === 'shipped'),
+        items: (raw.items || []).map(item => ({
+          ...item,
+          scannedQuantity: item.scannedQuantity ?? (raw.status === 'delivered' ? item.quantity : 0)
+        }))
+      };
+      ords.push(normOrder);
+    });
+    if (ords.length > 0) {
+      retailOrdersCache = ords;
+      rebuildAndPublishOrders();
+    }
+  }, (err) => {
+    console.warn('[Firebase] orders onSnapshot warning:', err?.code || err?.message || err);
+    if (err?.code === 'permission-denied') {
+      handleFirestoreError(err, OperationType.GET, 'orders', false);
+    }
+  });
+
+  onSnapshot(query(collection(db, 'wholesale_orders'), orderBy('createdAt', 'desc'), limit(100)), (snapshot) => {
     const wsOrds: Order[] = [];
-    snapshot.forEach(docSnap => {
-      wsOrds.push(mapWholesaleOrderToOrder({ id: docSnap.id, ...docSnap.data() }));
+    snapshot.forEach((docSnap) => {
+      const raw = { id: docSnap.id, ...docSnap.data() };
+      const normOrder = mapWholesaleOrderToOrder(raw);
+      wsOrds.push(normOrder);
     });
     wholesaleOrdersCache = wsOrds;
     rebuildAndPublishOrders();
-  }
-}).catch((err) => {
-  console.warn('[posService] Initial wholesale_orders fetch warning:', err);
-});
-
-onSnapshot(collection(db, 'pos_sessions'), (snapshot) => {
-  const sess: PosSession[] = [];
-  snapshot.forEach((docSnap) => {
-    const data = docSnap.data() as PosSession;
-    sess.push({
-      ...data,
-      id: docSnap.id,
-      sessionId: data.sessionId || docSnap.id,
-      items: Array.isArray(data?.items) ? data.items : []
-    });
+  }, (err) => {
+    console.warn('[Firebase] wholesale_orders onSnapshot warning:', err?.code || err?.message || err);
+    if (err?.code === 'permission-denied') {
+      handleFirestoreError(err, OperationType.GET, 'wholesale_orders', false);
+    }
   });
-  sessionsCache = sess;
-}, (err) => {
-  console.warn('[Firebase] pos_sessions onSnapshot warning:', err);
-  if (err?.code === 'permission-denied' || err?.message?.includes('permission') || err?.message?.includes('Permission')) {
-    handleFirestoreError(err, OperationType.GET, 'pos_sessions', false);
-  }
-});
+
+  onSnapshot(query(collection(db, 'pos_sessions'), limit(50)), (snapshot) => {
+    const sess: PosSession[] = [];
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data() as PosSession;
+      sess.push({
+        ...data,
+        id: docSnap.id,
+        sessionId: data.sessionId || docSnap.id,
+        items: Array.isArray(data?.items) ? data.items : []
+      });
+    });
+    sessionsCache = sess;
+  }, (err) => {
+    console.warn('[Firebase] pos_sessions onSnapshot warning:', err?.code || err?.message || err);
+    if (err?.code === 'permission-denied') {
+      handleFirestoreError(err, OperationType.GET, 'pos_sessions', false);
+    }
+  });
+}
 
 export async function addProductToSession(
   sessionId: string,
@@ -534,6 +527,7 @@ export async function addProductToSession(
 
 export const posService = {
   getSessions(): PosSession[] {
+    ensurePosRealtimeListeners();
     return sessionsCache;
   },
 
@@ -1817,6 +1811,7 @@ export const posService = {
   },
 
   getOrders(): Order[] {
+    ensurePosRealtimeListeners();
     return ordersCache;
   },
 
@@ -1871,6 +1866,7 @@ export const posService = {
   },
 
   getDraftOrders(): Order[] {
+    ensurePosRealtimeListeners();
     return draftOrdersCache;
   },
 
@@ -2443,6 +2439,7 @@ export const posService = {
   },
 
   subscribe(callback: (orders: Order[]) => void): () => void {
+    ensurePosRealtimeListeners();
     orderSubscribers.add(callback);
     callback(ordersCache);
     return () => {

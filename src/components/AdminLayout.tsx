@@ -215,7 +215,7 @@ export const AdminLayout: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-100/70 text-slate-800 font-sans selection:bg-pink-500 selection:text-white relative">
+    <div className="min-h-screen bg-slate-100/70 text-slate-800 font-sans selection:bg-pink-500 selection:text-white relative overflow-x-clip">
       {/* Mobile Sidebar Overlay */}
       <AnimatePresence>
         {mobileDrawerOpen && (
@@ -533,7 +533,7 @@ export const AdminLayout: React.FC = () => {
         </div>
 
         {/* Main Content Outlet with full stretch and bottom clearance for mobile sticky nav */}
-        <main className={`flex-1 p-4 md:p-6 lg:p-8 w-full min-w-0 ${isPosRoute ? '' : 'pb-24 lg:pb-8'}`}>
+        <main className={`flex-1 p-3 sm:p-4 md:p-6 lg:p-8 w-full min-w-0 max-w-full overflow-x-clip ${isPosRoute ? '' : 'pb-24 lg:pb-8'}`}>
           <Outlet />
         </main>
       </div>

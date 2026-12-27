@@ -43,7 +43,7 @@ export const DEFAULT_FOOTER_COLUMNS: FooterColumnsSettings = {
     links: [
       { id: 'pt-apply', label: 'Become a Creator', to: '/become-a-creator', enabled: true },
       { id: 'pt-board', label: 'Creator Leaderboard', to: '/creator/leaderboard', enabled: true },
-      { id: 'pt-wholesale', label: 'Wholesale Portal', to: '/wholesale', enabled: true },
+      { id: 'pt-wholesale', label: 'Become a Wholesaler', to: '/become-a-wholesaler', enabled: true },
       { id: 'pt-profile', label: 'My Account & Orders', to: '/profile', enabled: true },
       { id: 'pt-login', label: 'Sign In / Register', to: '/login', enabled: true },
     ]
@@ -1002,9 +1002,25 @@ function mergeGlobalTheme(data?: Partial<GlobalThemeSettings> | null): GlobalThe
       },
       partners: {
         title: rawCols.partners?.title || DEFAULT_FOOTER_COLUMNS.partners.title,
-        links: Array.isArray(rawCols.partners?.links) && rawCols.partners.links.length > 0
-          ? rawCols.partners.links
-          : DEFAULT_FOOTER_COLUMNS.partners.links,
+        links: (() => {
+          const baseLinks =
+            Array.isArray(rawCols.partners?.links) && rawCols.partners.links.length > 0
+              ? rawCols.partners.links
+              : DEFAULT_FOOTER_COLUMNS.partners.links;
+          return baseLinks.map((l) => {
+            if (
+              l.id === 'pt-wholesale' ||
+              (l.to === '/wholesale' && l.label?.trim().toLowerCase() === 'wholesale portal')
+            ) {
+              return {
+                ...l,
+                label: 'Become a Wholesaler',
+                to: '/become-a-wholesaler',
+              };
+            }
+            return l;
+          });
+        })(),
       },
       legal: {
         title: rawCols.legal?.title || DEFAULT_FOOTER_COLUMNS.legal.title,

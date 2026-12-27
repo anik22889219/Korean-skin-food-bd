@@ -204,7 +204,7 @@ const RoleBadge: React.FC<{ role?: UserRole; isCreatorApproved?: boolean }> = ({
    Main Profile Component
 ------------------------------------------------------------- */
 export const Profile: React.FC = () => {
-  const { user, profile, signOut, isAdmin, creatorProfile } = useAuth();
+  const { user, profile, signOut, isAdmin, creatorProfile, isApprovedCreator } = useAuth();
   const navigate = useNavigate();
   const { addToCart, setIsCartOpen } = useCart();
   const { data: liveProducts = [] } = useProducts();
@@ -893,7 +893,7 @@ export const Profile: React.FC = () => {
             <span>{pageTheme.accountTabLabel}</span>
           </button>
 
-          {(creatorProfile || isAdmin) && (
+          {(isApprovedCreator || isAdmin || profile?.wholesaleAccess === true) && (
             <button
               onClick={() => setActiveTab('role_hub')}
               className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold transition cursor-pointer flex items-center gap-2 shrink-0 border ${
@@ -903,7 +903,7 @@ export const Profile: React.FC = () => {
               }`}
             >
               <Sparkles size={14} />
-              <span>{isAdmin ? 'Staff Hub' : 'Creator Portal'}</span>
+              <span>{isAdmin ? 'Staff Hub' : isApprovedCreator ? 'Creator Portal' : 'Wholesale Hub'}</span>
             </button>
           )}
 
@@ -1709,28 +1709,30 @@ export const Profile: React.FC = () => {
       {activeTab === 'role_hub' && (
         <div className="space-y-6">
           
-          {/* Wholesale Partner Hub Card in Role Hub */}
-          <div className="bg-white rounded-3xl p-6 sm:p-8 border border-purple-100 shadow-sm space-y-4">
-            <div className="flex items-center justify-between flex-wrap gap-4 border-b border-purple-100 pb-4">
-              <div>
-                <span className="text-xs font-black uppercase text-purple-600 tracking-wider block">B2B Wholesale Portal</span>
-                <h3 className="text-xl font-black text-gray-900">Enterprise & Wholesale Account</h3>
+          {/* Wholesale Partner Hub Card in Role Hub — strictly for approved wholesalers */}
+          {profile?.wholesaleAccess === true && (
+            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-purple-100 shadow-sm space-y-4">
+              <div className="flex items-center justify-between flex-wrap gap-4 border-b border-purple-100 pb-4">
+                <div>
+                  <span className="text-xs font-black uppercase text-purple-600 tracking-wider block">B2B Wholesale Portal</span>
+                  <h3 className="text-xl font-black text-gray-900">Enterprise &amp; Wholesale Account</h3>
+                </div>
+                <Link
+                  to="/wholesale/profile"
+                  className="px-5 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold shadow-md transition flex items-center gap-1.5"
+                >
+                  <Building2 size={14} />
+                  <span>Manage Wholesale Profile →</span>
+                </Link>
               </div>
-              <Link
-                to="/wholesale/profile"
-                className="px-5 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold shadow-md transition flex items-center gap-1.5"
-              >
-                <Building2 size={14} />
-                <span>{profile?.wholesaleAccess ? 'Manage Wholesale Profile →' : 'Apply for Wholesale →'}</span>
-              </Link>
+              <p className="text-xs text-gray-600 leading-relaxed">
+                Wholesale accounts enjoy verified tier 1 (1–49 qty) and tier 2 (50+ qty) bulk discounting directly from Korean brand importers, commercial tax invoices, and credit ledger capabilities.
+              </p>
             </div>
-            <p className="text-xs text-gray-600 leading-relaxed">
-              Wholesale accounts enjoy verified tier 1 (1–49 qty) and tier 2 (50+ qty) bulk discounting directly from Korean brand importers, commercial tax invoices, and credit ledger capabilities.
-            </p>
-          </div>
+          )}
 
-          {/* If Creator */}
-          {creatorProfile && (
+          {/* If Approved Creator */}
+          {isApprovedCreator && creatorProfile && (
             <div className="bg-white rounded-3xl p-6 sm:p-8 border border-pink-100 shadow-sm space-y-6">
               <div className="flex items-center justify-between flex-wrap gap-4 border-b border-pink-100 pb-4">
                 <div>

@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
@@ -30,7 +31,7 @@ import { getProductPath } from '../utils/productSlug';
 export const MainLayout: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, profile, signOut, isAdmin, creatorProfile } = useAuth();
+  const { user, profile, signOut, isAdmin, isApprovedCreator } = useAuth();
   const { 
     cart, isCartOpen, setIsCartOpen, language, setLanguage, 
     checkoutStep, setCheckoutStep, calculateCartSubtotal, 
@@ -40,12 +41,68 @@ export const MainLayout: React.FC = () => {
   const isWholesaleUser = profile?.wholesaleAccess === true;
 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [profileMenuPos, setProfileMenuPos] = useState<{ top: number; right: number }>({ top: 64, right: 16 });
+  const profileButtonRef = useRef<HTMLButtonElement>(null);
+  const profileDropdownRef = useRef<HTMLDivElement>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [announcementIndex, setAnnouncementIndex] = useState(0);
   const [globalTheme, setGlobalTheme] = useState<GlobalThemeSettings>(DEFAULT_GLOBAL_THEME);
   const [allProducts, setAllProducts] = useState<Product[]>([]);
   const [seoPages, setSeoPages] = useState<PageSeoConfig[]>(() => pageSeoService.getAll());
+
+  // Keep profile popup anchored and only close on outside click/tap or Escape key
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+
+    const updatePosition = () => {
+      const rect = profileButtonRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setProfileMenuPos({
+        top: rect.bottom + 8,
+        right: Math.max(8, window.innerWidth - rect.right),
+      });
+    };
+
+    updatePosition();
+
+    const handleOutsidePointer = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (
+        profileDropdownRef.current?.contains(target) ||
+        profileButtonRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setProfileMenuOpen(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setProfileMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleOutsidePointer, true);
+    document.addEventListener('touchstart', handleOutsidePointer, { capture: true, passive: true });
+    window.addEventListener('scroll', updatePosition, { passive: true });
+    window.addEventListener('resize', updatePosition, { passive: true });
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      document.removeEventListener('mousedown', handleOutsidePointer, true);
+      document.removeEventListener('touchstart', handleOutsidePointer, true);
+      window.removeEventListener('scroll', updatePosition);
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [profileMenuOpen]);
+
+  // Close profile menu whenever the route changes
+  useEffect(() => {
+    setProfileMenuOpen(false);
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
     return pageSeoService.subscribe((pages) => {
@@ -326,7 +383,20 @@ export const MainLayout: React.FC = () => {
           ) : (
             <div className="relative">
               <button 
-                onClick={() => setProfileMenuOpen(!profileMenuOpen)}
+                ref={profileButtonRef}
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={profileMenuOpen}
+                onClick={() => {
+                  const rect = profileButtonRef.current?.getBoundingClientRect();
+                  if (rect) {
+                    setProfileMenuPos({
+                      top: rect.bottom + 8,
+                      right: Math.max(8, window.innerWidth - rect.right),
+                    });
+                  }
+                  setProfileMenuOpen((prev) => !prev);
+                }}
                 className="w-8 h-8 rounded-full overflow-hidden border border-pink-200 cursor-pointer hover:border-[#E91E8C] transition"
               >
                 {(profile?.photoURL && profile.photoURL.trim() !== '') || (user?.photoURL && user.photoURL.trim() !== '') ? (
@@ -343,81 +413,91 @@ export const MainLayout: React.FC = () => {
                 )}
               </button>
 
-              <AnimatePresence>
-                {profileMenuOpen && (
-                  <>
-                    <div className="fixed inset-0 z-40" onClick={() => setProfileMenuOpen(false)} />
-                    <motion.div 
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: 10 }}
-                      className="absolute right-0 mt-2 w-52 bg-white border border-pink-100 rounded-2xl shadow-xl z-50 py-2.5 text-xs font-semibold text-gray-700"
-                    >
-                      <div className="px-4 py-2 border-b border-pink-50">
-                        <p className="font-extrabold text-gray-900 truncate leading-none mb-1">{profile?.name || 'K-Beauty User'}</p>
-                        <p className="text-[10px] text-gray-400 truncate font-mono">{profile?.email}</p>
-                      </div>
-                      
-                      <Link 
-                        to="/profile" 
-                        onClick={() => setProfileMenuOpen(false)}
-                        className="w-full text-left px-4 py-2.5 hover:bg-pink-50/40 flex items-center gap-2 transition font-bold text-gray-800"
+              {typeof document !== 'undefined' &&
+                createPortal(
+                  <AnimatePresence>
+                    {profileMenuOpen && (
+                      <motion.div
+                        ref={profileDropdownRef}
+                        role="menu"
+                        initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: 8, scale: 0.98 }}
+                        transition={{ duration: 0.15 }}
+                        style={{ top: profileMenuPos.top, right: profileMenuPos.right }}
+                        className="fixed z-[9999] w-56 max-w-[calc(100vw-1rem)] bg-white border border-pink-100 rounded-2xl shadow-2xl shadow-slate-900/15 py-2.5 text-xs font-semibold text-gray-700"
                       >
-                        <User size={14} className="text-[#E91E8C]" />
-                        <span>My Account & Orders</span>
-                      </Link>
+                          <div className="px-4 py-2 border-b border-pink-50">
+                            <p className="font-extrabold text-gray-900 truncate leading-none mb-1">{profile?.name || 'K-Beauty User'}</p>
+                            <p className="text-[10px] text-gray-400 truncate font-mono">{profile?.email}</p>
+                          </div>
 
-                      <Link 
-                        to="/wholesale/profile" 
-                        onClick={() => setProfileMenuOpen(false)}
-                        className="w-full text-left px-4 py-2 hover:bg-pink-50/40 flex items-center gap-2 transition text-purple-700 font-bold"
-                      >
-                        <Building2 size={14} className="text-purple-600" />
-                        <span>Wholesale Profile</span>
-                      </Link>
+                          <Link
+                            to="/profile"
+                            onClick={() => setProfileMenuOpen(false)}
+                            className="w-full text-left px-4 py-2.5 hover:bg-pink-50/40 flex items-center gap-2 transition font-bold text-gray-800"
+                          >
+                            <User size={14} className="text-[#E91E8C]" />
+                            <span>My Account &amp; Orders</span>
+                          </Link>
 
-                      <Link 
-                        to="/wholesale/checkout" 
-                        onClick={() => setProfileMenuOpen(false)}
-                        className="w-full text-left px-4 py-2 hover:bg-amber-50/40 flex items-center gap-2 transition text-amber-900 font-bold"
-                      >
-                        <Truck size={14} className="text-amber-600" />
-                        <span>Wholesale Checkout</span>
-                      </Link>
+                          {isWholesaleUser && (
+                            <>
+                              <Link
+                                to="/wholesale/profile"
+                                onClick={() => setProfileMenuOpen(false)}
+                                className="w-full text-left px-4 py-2 hover:bg-pink-50/40 flex items-center gap-2 transition text-purple-700 font-bold"
+                              >
+                                <Building2 size={14} className="text-purple-600" />
+                                <span>Wholesale Profile</span>
+                              </Link>
 
-                      {(creatorProfile || profile?.role === 'creator') && (
-                        <Link 
-                          to="/creator/dashboard" 
-                          onClick={() => setProfileMenuOpen(false)}
-                          className="w-full text-left px-4 py-2 hover:bg-pink-50/40 flex items-center gap-2 transition text-pink-600 font-extrabold"
-                        >
-                          <Sparkles size={14} className="text-[#E91E8C]" />
-                          <span>Creator Studio</span>
-                        </Link>
-                      )}
+                              <Link
+                                to="/wholesale/checkout"
+                                onClick={() => setProfileMenuOpen(false)}
+                                className="w-full text-left px-4 py-2 hover:bg-amber-50/40 flex items-center gap-2 transition text-amber-900 font-bold"
+                              >
+                                <Truck size={14} className="text-amber-600" />
+                                <span>Wholesale Checkout</span>
+                              </Link>
+                            </>
+                          )}
 
-                      {isAdmin && (
-                        <Link 
-                          to="/admin" 
-                          onClick={() => setProfileMenuOpen(false)}
-                          className="w-full text-left px-4 py-2 hover:bg-pink-50/40 flex items-center gap-2 transition text-slate-800 font-bold"
-                        >
-                          <Settings size={14} className="text-slate-900" />
-                          <span>Operations Admin</span>
-                        </Link>
-                      )}
+                          {isApprovedCreator && (
+                            <Link
+                              to="/creator/dashboard"
+                              onClick={() => setProfileMenuOpen(false)}
+                              className="w-full text-left px-4 py-2 hover:bg-pink-50/40 flex items-center gap-2 transition text-pink-600 font-extrabold"
+                            >
+                              <Sparkles size={14} className="text-[#E91E8C]" />
+                              <span>Creator Studio</span>
+                            </Link>
+                          )}
 
-                      <button 
-                        onClick={() => { setProfileMenuOpen(false); handleLogout(); }}
-                        className="w-full text-left px-4 py-2.5 hover:bg-red-50 text-red-500 flex items-center gap-2 transition border-t border-pink-50 mt-1 font-bold cursor-pointer"
-                      >
-                        <LogOut size={14} />
-                        <span>Sign Out</span>
-                      </button>
-                    </motion.div>
-                  </>
+                          {isAdmin && (
+                            <Link
+                              to="/admin"
+                              onClick={() => setProfileMenuOpen(false)}
+                              className="w-full text-left px-4 py-2 hover:bg-pink-50/40 flex items-center gap-2 transition text-slate-800 font-bold"
+                            >
+                              <Settings size={14} className="text-slate-900" />
+                              <span>Operations Admin</span>
+                            </Link>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => { setProfileMenuOpen(false); handleLogout(); }}
+                            className="w-full text-left px-4 py-2.5 hover:bg-red-50 text-red-500 flex items-center gap-2 transition border-t border-pink-50 mt-1 font-bold cursor-pointer"
+                          >
+                            <LogOut size={14} />
+                            <span>Sign Out</span>
+                          </button>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>,
+                  document.body
                 )}
-              </AnimatePresence>
             </div>
           )}
         </div>
@@ -599,27 +679,44 @@ export const MainLayout: React.FC = () => {
                     <span>{language === 'bn' ? 'আমার প্রোফাইল ও অর্ডার' : 'My Account & Orders'}</span>
                   </Link>
 
-                  <Link
-                    to="/wholesale/profile"
-                    onClick={() => setMobileMenuOpen(false)}
-                    className={`flex items-center gap-3 px-3.5 py-3 rounded-2xl transition ${
-                      isActivePath('/wholesale/profile') ? 'bg-purple-900 text-white' : 'hover:bg-purple-50 text-purple-900 font-bold'
-                    }`}
-                  >
-                    <Building2 size={16} className="text-purple-600" />
-                    <span>{language === 'bn' ? 'হোলসেল প্রোফাইল' : 'Wholesale Profile'}</span>
-                  </Link>
+                  {user && isWholesaleUser && (
+                    <>
+                      <Link
+                        to="/wholesale/profile"
+                        onClick={() => setMobileMenuOpen(false)}
+                        className={`flex items-center gap-3 px-3.5 py-3 rounded-2xl transition ${
+                          isActivePath('/wholesale/profile') ? 'bg-purple-900 text-white' : 'hover:bg-purple-50 text-purple-900 font-bold'
+                        }`}
+                      >
+                        <Building2 size={16} className="text-purple-600" />
+                        <span>{language === 'bn' ? 'হোলসেল প্রোফাইল' : 'Wholesale Profile'}</span>
+                      </Link>
 
-                  <Link
-                    to="/wholesale/checkout"
-                    onClick={() => setMobileMenuOpen(false)}
-                    className={`flex items-center gap-3 px-3.5 py-3 rounded-2xl transition ${
-                      isActivePath('/wholesale/checkout') ? 'bg-amber-500 text-slate-950 font-black' : 'hover:bg-amber-50 text-amber-900 font-bold'
-                    }`}
-                  >
-                    <Truck size={16} className="text-amber-600" />
-                    <span>{language === 'bn' ? 'হোলসেল চেকআউট' : 'Wholesale Checkout'}</span>
-                  </Link>
+                      <Link
+                        to="/wholesale/checkout"
+                        onClick={() => setMobileMenuOpen(false)}
+                        className={`flex items-center gap-3 px-3.5 py-3 rounded-2xl transition ${
+                          isActivePath('/wholesale/checkout') ? 'bg-amber-500 text-slate-950 font-black' : 'hover:bg-amber-50 text-amber-900 font-bold'
+                        }`}
+                      >
+                        <Truck size={16} className="text-amber-600" />
+                        <span>{language === 'bn' ? 'হোলসেল চেকআউট' : 'Wholesale Checkout'}</span>
+                      </Link>
+                    </>
+                  )}
+
+                  {user && isApprovedCreator && (
+                    <Link
+                      to="/creator/dashboard"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className={`flex items-center gap-3 px-3.5 py-3 rounded-2xl transition ${
+                        isActivePath('/creator') ? 'bg-[#E91E8C] text-white' : 'hover:bg-pink-50 text-pink-700 font-bold'
+                      }`}
+                    >
+                      <Sparkles size={16} className="text-[#E91E8C]" />
+                      <span>{language === 'bn' ? 'ক্রিয়েটর স্টুডিও' : 'Creator Studio'}</span>
+                    </Link>
+                  )}
 
                   {user && isAdmin && (
                     <Link
