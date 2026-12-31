@@ -74,10 +74,32 @@ export function isAllowedCorsOrigin(origin?: string): boolean {
   try {
     const parsed = new URL(origin);
     const host = parsed.hostname.toLowerCase();
+    const extraRaw = (process.env.CORS_ALLOWED_ORIGINS || '').trim();
+    if (extraRaw) {
+      const extras = extraRaw
+        .split(',')
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean);
+      for (const entry of extras) {
+        if (entry === origin.toLowerCase() || entry === host) {
+          return true;
+        }
+        try {
+          if (new URL(entry).hostname.toLowerCase() === host) {
+            return true;
+          }
+        } catch {
+          // ignore malformed entry
+        }
+      }
+    }
     return (
       host === 'koreanskinfood.com' ||
       host === 'www.koreanskinfood.com' ||
       host.endsWith('.koreanskinfood.com') ||
+      host === 'koreanskinfood.web.app' ||
+      host === 'koreanskinfood.firebaseapp.com' ||
+      host.endsWith('.onrender.com') ||
       host.endsWith('.run.app') ||
       host === 'localhost' ||
       host === '127.0.0.1'

@@ -1,6 +1,6 @@
 import { doc, getDoc, setDoc, collection, getDocs, limit, query } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, auth } from './firebase';
-import { authFetch } from './apiClient';
+import { authFetch, resolveApiUrl } from './apiClient';
 import { productService } from './productService';
 import { INITIAL_PRODUCTS } from '../data/allProducts';
 import { getSiteUrl } from '../utils/siteUrl';
@@ -357,7 +357,7 @@ class PinterestService {
 
     // 1. Try static JSON endpoint or server endpoint
     try {
-      const res = await fetch('/api/pinterest/preview', { cache: 'no-store' });
+      const res = await fetch(resolveApiUrl('/api/pinterest/preview'), { cache: 'no-store' });
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && !contentType.includes('text/html')) {
         const data = await res.json();

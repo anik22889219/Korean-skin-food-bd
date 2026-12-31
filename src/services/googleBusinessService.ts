@@ -2,7 +2,7 @@ import { initializeApp, getApps } from 'firebase/app';
 import { GoogleAuthProvider, getAuth, onAuthStateChanged, signInWithPopup } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db, firebaseConfig } from './firebase';
-import { authFetch } from './apiClient';
+import { authFetch, resolveApiUrl } from './apiClient';
 import { themeService } from './themeService';
 import {
   bumpCatalogMeta,
@@ -994,7 +994,7 @@ export const googleBusinessService = {
     }
 
     try {
-      const response = await fetch('/api/google-business/reviews');
+      const response = await fetch(resolveApiUrl('/api/google-business/reviews'));
       const contentType = response.headers.get('content-type') || '';
       if (response.ok && !contentType.includes('text/html')) {
         const json = await response.json();

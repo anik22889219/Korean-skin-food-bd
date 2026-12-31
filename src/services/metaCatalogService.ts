@@ -2,7 +2,7 @@ import { db } from './firebase';
 import { doc, getDoc, setDoc, collection, getDocs } from 'firebase/firestore';
 import { productService } from './productService';
 import { INITIAL_PRODUCTS } from '../data/allProducts';
-import { authFetch } from './apiClient';
+import { authFetch, resolveApiUrl } from './apiClient';
 import { getRuntimeOrigin, getSiteUrl, resolveConfiguredDomainUrl } from '../utils/siteUrl';
 import { getProductPath } from '../utils/productSlug';
 
@@ -264,7 +264,7 @@ export const metaCatalogService = {
 
     // 1. Try server endpoint first (only if it returns genuine JSON)
     try {
-      const res = await fetch('/api/meta-catalog/preview');
+      const res = await fetch(resolveApiUrl('/api/meta-catalog/preview'));
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && !contentType.includes('text/html')) {
         const text = await res.text();

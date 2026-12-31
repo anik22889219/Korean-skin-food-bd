@@ -21,6 +21,7 @@ import { SeoHead } from './SeoHead';
 import { buildStaticPageSeo } from '../services/seoService';
 import { themeService, DEFAULT_GLOBAL_THEME } from '../services/themeService';
 import { GlobalThemeSettings } from '../types/theme';
+import { resolveApiUrl } from '../services/apiClient';
 
 interface DeletionSection {
   id: string;
@@ -125,7 +126,7 @@ export const DataDeletion: React.FC = () => {
     let cancelled = false;
     setStatusState({ loading: true, data: null, error: null });
 
-    fetch(`/api/facebook/data-deletion/status?code=${encodeURIComponent(confirmationCodeParam)}`)
+    fetch(resolveApiUrl(`/api/facebook/data-deletion/status?code=${encodeURIComponent(confirmationCodeParam)}`))
       .then(async (res) => {
         const body = await res.json().catch(() => ({}));
         if (!res.ok || !body?.success) {

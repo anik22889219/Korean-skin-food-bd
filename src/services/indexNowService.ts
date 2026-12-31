@@ -1,4 +1,5 @@
 import { auth } from './firebase';
+import { resolveApiUrl } from './apiClient';
 
 export interface IndexNowSubmitResult {
   success: boolean;
@@ -29,7 +30,7 @@ export async function notifyIndexNowUrls(
     if (!submitSitemap && cleanPaths.length === 0) return null;
 
     const token = await currentUser.getIdToken();
-    const res = await fetch('/api/seo/indexnow', {
+    const res = await fetch(resolveApiUrl('/api/seo/indexnow'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -55,7 +56,7 @@ export async function fetchSeoOverviewStats(): Promise<any | null> {
     const currentUser = auth.currentUser;
     if (!currentUser) return null;
     const token = await currentUser.getIdToken();
-    const res = await fetch('/api/seo/overview', {
+    const res = await fetch(resolveApiUrl('/api/seo/overview'), {
       headers: {
         Authorization: `Bearer ${token}`,
       },

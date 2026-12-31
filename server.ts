@@ -63,7 +63,7 @@ import { createYouTubeShortsRouter } from "./server/modules/youtube/routes";
 import storeMapRoutes from "./server/modules/store-map/routes";
 import logsRoutes from "./server/modules/logs/routes";
 import notificationsRoutes from "./server/modules/notifications/routes";
-import { writeLogToMongo, queryLogsFromMongo } from "./server/config/mongodb";
+import { writeLogToMongo, queryLogsFromMongo, isMongoConfigured, getMongoDb } from "./server/config/mongodb";
 
 dotenv.config();
 
@@ -356,12 +356,26 @@ async function callGeminiGenerate(params: {
 }
 
 // API Routes
-app.get("/api/health", (req, res) => {
-  res.json({ 
-    status: "ok", 
-    aiInitialized: !!ai, 
+app.get("/api/health", async (_req, res) => {
+  const mongodbConfigured = isMongoConfigured();
+  let mongodbConnected = false;
+  if (mongodbConfigured) {
+    try {
+      const mongoDb = await getMongoDb();
+      mongodbConnected = Boolean(mongoDb);
+    } catch {
+      mongodbConnected = false;
+    }
+  }
+  res.json({
+    status: "ok",
+    service: "koreanskinfood-api",
+    aiInitialized: !!ai,
     dbInitialized: !!db,
-    slackConfigured: slackService.isSDKConfigured()
+    mongodbConfigured,
+    mongodbConnected,
+    slackConfigured: slackService.isSDKConfigured(),
+    timestamp: new Date().toISOString()
   });
 });
 
@@ -10397,11 +10411,24 @@ async function startServer() {
     const isBot = isSearchEngineBot(userAgent);
 
     try {
+      const distIndexHtml = path.join(process.cwd(), "dist", "index.html");
       let indexHtmlPath = process.env.NODE_ENV === "production"
-        ? path.join(process.cwd(), "dist", "index.html")
+        ? distIndexHtml
         : path.join(process.cwd(), "index.html");
 
       if (!fs.existsSync(indexHtmlPath)) {
+        if (process.env.NODE_ENV === "production") {
+          if (req.path === "/") {
+            return res.status(200).json({
+              status: "ok",
+              service: "koreanskinfood-api",
+              health: "/api/health"
+            });
+          }
+          return res.status(404).json({
+            error: "Frontend is hosted separately on Firebase Hosting."
+          });
+        }
         indexHtmlPath = path.join(process.cwd(), "index.html");
       }
 
@@ -10426,6 +10453,11 @@ async function startServer() {
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    if (isMongoConfigured()) {
+      void getMongoDb().catch((err) => {
+        console.warn("[MongoDB] Startup connect warning:", err?.message || err);
+      });
+    }
   });
 }
 

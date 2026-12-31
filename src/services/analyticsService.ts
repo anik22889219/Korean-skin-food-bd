@@ -11,6 +11,7 @@ import { httpsCallable } from 'firebase/functions';
 import { functions } from './firebase';
 import { trackingSettingsService, TrackingSettings, DEFAULT_TRACKING_SETTINGS } from './trackingSettingsService';
 import { initPinterestTag, trackPinterestEvent } from './pinterestTag';
+import { resolveApiUrl } from './apiClient';
 
 /// <reference types="vite/client" />
 
@@ -887,7 +888,7 @@ class AnalyticsService {
           })
           .catch((funcErr: any) => {
             logDebug('Meta CAPI Callable Notice (Attempting proxy fallback):', funcErr.message);
-            fetch('/api/tracking/meta-capi', {
+            fetch(resolveApiUrl('/api/tracking/meta-capi'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(capiPayload),
@@ -1185,7 +1186,7 @@ class AnalyticsService {
       // Server-side CAPI simulation
       if (this.activeSettings.metaCapi.enabled) {
         try {
-          const capiRes = await fetch('/api/tracking/meta-capi', {
+          const capiRes = await fetch(resolveApiUrl('/api/tracking/meta-capi'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

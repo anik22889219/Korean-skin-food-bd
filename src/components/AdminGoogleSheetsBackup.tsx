@@ -4,6 +4,7 @@ import {
   Database, ShieldAlert, Terminal, ExternalLink, Settings, Check, Copy, Layers, ArrowUpRight, Save, Link2, Sparkles, Send
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { resolveApiUrl } from '../services/apiClient';
 
 interface CollectionStatus {
   name: string;
@@ -90,7 +91,7 @@ export const AdminGoogleSheetsBackup: React.FC = () => {
   const fetchBackupStatus = async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/backup/status');
+      const res = await fetch(resolveApiUrl('/api/backup/status'));
       const data = await res.json();
       if (res.ok && data.success) {
         setStatusData(prev => ({
@@ -115,7 +116,7 @@ export const AdminGoogleSheetsBackup: React.FC = () => {
     try {
       setSavingSettings(true);
       setNotification(null);
-      const res = await fetch('/api/backup/settings', {
+      const res = await fetch(resolveApiUrl('/api/backup/settings'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ spreadsheetId, appsScriptWebappUrl })
@@ -142,7 +143,7 @@ export const AdminGoogleSheetsBackup: React.FC = () => {
       setNotification(null);
 
       // Use robust server-side backup API endpoint to avoid iframe popup blocking issues
-      const res = await fetch('/api/backup/run-full', { method: 'POST' });
+      const res = await fetch(resolveApiUrl('/api/backup/run-full'), { method: 'POST' });
       const data = await res.json();
 
       if (res.ok && data.success) {
@@ -167,7 +168,7 @@ export const AdminGoogleSheetsBackup: React.FC = () => {
     try {
       setRunningAction('full');
       setNotification(null);
-      const res = await fetch('/api/backup/run-full', { method: 'POST' });
+      const res = await fetch(resolveApiUrl('/api/backup/run-full'), { method: 'POST' });
       const data = await res.json();
       if (res.ok && data.success) {
         setNotification({ type: 'success', message: 'Full backup completed successfully across all 7 collections!' });
@@ -187,7 +188,7 @@ export const AdminGoogleSheetsBackup: React.FC = () => {
     try {
       setRunningAction('incremental');
       setNotification(null);
-      const res = await fetch('/api/backup/run-incremental', { method: 'POST' });
+      const res = await fetch(resolveApiUrl('/api/backup/run-incremental'), { method: 'POST' });
       const data = await res.json();
       if (res.ok && data.success) {
         setNotification({ type: 'success', message: 'Incremental sync completed successfully (records updated).' });

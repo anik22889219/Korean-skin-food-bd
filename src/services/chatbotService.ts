@@ -4,6 +4,7 @@ import { themeService } from './themeService';
 import { productService } from './productService';
 import { Product } from '../types';
 import { getRetailPrice } from '../utils/pricing';
+import { resolveApiUrl } from './apiClient';
 
 export interface ChatMessage {
   id: string;
@@ -730,7 +731,7 @@ export async function sendChatbotMessage(
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 4500);
 
-      const response = await fetch('/api/chatbot', {
+      const response = await fetch(resolveApiUrl('/api/chatbot'), {
         method: 'POST',
         credentials: 'same-origin',
         headers: {

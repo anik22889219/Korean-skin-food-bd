@@ -1,6 +1,7 @@
 import React, { useState, useRef, useMemo } from 'react';
 import { Camera, Upload, X, Sparkles, CheckCircle2, AlertCircle, ShoppingBag, ArrowRight, RefreshCw, Eye, Search, ChevronRight, Tag } from 'lucide-react';
 import { Product } from '../types';
+import { resolveApiUrl } from '../services/apiClient';
 
 interface ImageSearchModalProps {
   isOpen: boolean;
@@ -155,7 +156,7 @@ export const ImageSearchModal: React.FC<ImageSearchModalProps> = ({
       });
 
       const executeRequest = () =>
-        fetch('/api/gemini/search-by-image', {
+        fetch(resolveApiUrl('/api/gemini/search-by-image'), {
           method: 'POST',
           credentials: 'same-origin',
           headers: {

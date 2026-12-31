@@ -10,7 +10,7 @@ export type OffloadedLogCollection =
   | 'reel_metric_audits';
 
 let mongoAvailableCache: { checkedAt: number; available: boolean } | null = null;
-const CACHE_TTL_MS = 60_000;
+const CACHE_TTL_MS = 20_000;
 
 export async function postLogToMongo(
   collectionName: OffloadedLogCollection,
@@ -27,7 +27,10 @@ export async function postLogToMongo(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ entry }),
     });
-    if (!res.ok) return false;
+    if (!res.ok || !(res.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
+      mongoAvailableCache = { checkedAt: Date.now(), available: false };
+      return false;
+    }
     const data = await res.json();
     const usedMongo = Boolean(data?.success && data.source === 'mongodb');
     mongoAvailableCache = { checkedAt: Date.now(), available: usedMongo };
@@ -52,7 +55,10 @@ export async function postLogBatchToMongo(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ entries: entries.slice(0, 100) }),
     });
-    if (!res.ok) return false;
+    if (!res.ok || !(res.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
+      mongoAvailableCache = { checkedAt: Date.now(), available: false };
+      return false;
+    }
     const data = await res.json();
     const usedMongo = Boolean(data?.success && data.source === 'mongodb');
     mongoAvailableCache = { checkedAt: Date.now(), available: usedMongo };
@@ -95,7 +101,10 @@ export async function fetchLogsFromMongo<T = Record<string, any>>(
     if (params.endDate) qs.set('endDate', params.endDate);
 
     const res = await authFetch(`/api/logs/${encodeURIComponent(collectionName)}?${qs.toString()}`);
-    if (!res.ok) return null;
+    if (!res.ok || !(res.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
+      mongoAvailableCache = { checkedAt: Date.now(), available: false };
+      return null;
+    }
     const data = await res.json();
     if (data?.success && data.source === 'mongodb' && Array.isArray(data.items)) {
       mongoAvailableCache = { checkedAt: Date.now(), available: true };

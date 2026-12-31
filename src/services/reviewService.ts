@@ -2,7 +2,7 @@ import { collection, getDocs, limit, orderBy, query, where } from 'firebase/fire
 import { db } from './firebase';
 import { ProductReview } from '../types';
 import { cloudinaryService } from './cloudinaryService';
-import { authFetch } from './apiClient';
+import { authFetch, resolveApiUrl } from './apiClient';
 import { auth } from './firebase';
 import { isLikelyCrawler } from './catalogSnapshotClient';
 
@@ -189,7 +189,7 @@ export const reviewService = {
             method: 'POST',
             headers,
           })
-        : await fetch(`/api/reviews/${encodeURIComponent(reviewId)}/helpful`, {
+        : await fetch(resolveApiUrl(`/api/reviews/${encodeURIComponent(reviewId)}/helpful`), {
             method: 'POST',
             headers,
           });

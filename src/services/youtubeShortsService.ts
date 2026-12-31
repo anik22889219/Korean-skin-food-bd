@@ -13,7 +13,7 @@ import {
   getDocs,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import { authFetch } from './apiClient';
+import { authFetch, resolveApiUrl } from './apiClient';
 import {
   bumpCatalogMeta,
   getCatalogMeta,
@@ -445,7 +445,7 @@ export async function triggerAutoSyncIfDue(): Promise<{
 
 export async function fetchCachedYouTubeShortsFallback(): Promise<YouTubeShortItem[]> {
   try {
-    const res = await fetch('/api/youtube/shorts/cached');
+    const res = await fetch(resolveApiUrl('/api/youtube/shorts/cached'));
     if (!res.ok) return [];
     const data = await res.json();
     if (data?.success && Array.isArray(data.shorts)) {

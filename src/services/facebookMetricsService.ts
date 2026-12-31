@@ -16,6 +16,7 @@ import {
   recordMetricAuditLog
 } from './creatorPointService';
 import { extractFacebookPostId, normalizeFacebookUrl } from '../utils/facebookUrl';
+import { resolveApiUrl } from './apiClient';
 
 export const CREATOR_REELS_COLLECTION = 'creator_reels';
 export const CREATORS_COLLECTION = 'creators';
@@ -198,7 +199,7 @@ export async function fetchReelMetricsFromApi(creatorReelId: string): Promise<{
       headers['Authorization'] = `Bearer ${token}`;
     }
 
-    const response = await fetch(`/api/creator/reels/${creatorReelId}/metrics`, { headers });
+    const response = await fetch(resolveApiUrl(`/api/creator/reels/${creatorReelId}/metrics`), { headers });
     const data = await response.json();
     return data;
   } catch (err: any) {
@@ -230,7 +231,7 @@ export async function postAdminReelMetricsApi(creatorReelId: string, payload: {
       headers['Authorization'] = `Bearer ${token}`;
     }
 
-    const response = await fetch(`/api/admin/creator-reels/${creatorReelId}/metrics`, {
+    const response = await fetch(resolveApiUrl(`/api/admin/creator-reels/${creatorReelId}/metrics`), {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
@@ -262,7 +263,7 @@ export async function refreshFacebookApiMetricsApi(creatorReelId: string): Promi
       headers['Authorization'] = `Bearer ${token}`;
     }
 
-    const response = await fetch(`/api/admin/creator-reels/${creatorReelId}/refresh-facebook`, {
+    const response = await fetch(resolveApiUrl(`/api/admin/creator-reels/${creatorReelId}/refresh-facebook`), {
       method: 'POST',
       headers,
     });
