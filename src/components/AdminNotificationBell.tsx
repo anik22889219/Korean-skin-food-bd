@@ -11,6 +11,7 @@ import { orderService } from '../services/orderService';
 import { productService } from '../services/productService';
 import { posService } from '../services/posService';
 import { fcmPushService } from '../services/fcmPushService';
+import { authFetch } from '../services/apiClient';
 import { useAuth } from '../context/AuthContext';
 import { Order, Product, PosSessionNotification, PosDeviceType } from '../types';
 
@@ -126,47 +127,111 @@ export const AdminNotificationBell: React.FC = () => {
     }
   };
 
-  // Independent per-user read and dismissed notification state
-  const [readIds, setReadIds] = useState<Set<string>>(() => {
-    try {
-      const storageKey = userUid ? `ksf_admin_read_notifications_${userUid}` : 'ksf_admin_read_notifications';
-      const saved = localStorage.getItem(storageKey);
-      return saved ? new Set(JSON.parse(saved)) : new Set();
-    } catch {
-      return new Set();
-    }
-  });
+  // Unified per-user permanently viewed/dismissed notification IDs
+  const [viewedIds, setViewedIds] = useState<Set<string>>(new Set());
 
-  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => {
+  const persistViewedLocally = (uid: string, ids: Set<string>) => {
+    if (!uid) return;
     try {
-      const storageKey = userUid ? `ksf_admin_dismissed_notifications_${userUid}` : 'ksf_admin_dismissed_notifications';
-      const saved = localStorage.getItem(storageKey);
-      return saved ? new Set(JSON.parse(saved)) : new Set();
-    } catch {
-      return new Set();
-    }
-  });
-
-  // Re-sync storage keys if userUid changes
-  useEffect(() => {
-    if (!userUid) return;
-    try {
-      const readKey = `ksf_admin_read_notifications_${userUid}`;
-      const savedRead = localStorage.getItem(readKey);
-      if (savedRead) setReadIds(new Set(JSON.parse(savedRead)));
-
-      const dismissedKey = `ksf_admin_dismissed_notifications_${userUid}`;
-      const savedDismissed = localStorage.getItem(dismissedKey);
-      if (savedDismissed) setDismissedIds(new Set(JSON.parse(savedDismissed)));
+      const capped = Array.from(ids).slice(-400);
+      localStorage.setItem(`ksf_admin_viewed_notifications_${uid}`, JSON.stringify(capped));
     } catch (e) {
-      console.warn('[AdminNotificationBell] Error loading per-user notification state:', e);
+      console.warn('[AdminNotificationBell] Local notification state write warning:', e);
     }
+  };
+
+  // Load per-user viewed state from localStorage AND sync with MongoDB/Firestore backend whenever userUid changes
+  useEffect(() => {
+    if (!userUid) {
+      setViewedIds(new Set());
+      return;
+    }
+
+    let cancelled = false;
+    const mergedInitial = new Set<string>();
+
+    // 1. Hydrate immediately from per-user localStorage (migrating legacy read/dismissed keys too)
+    try {
+      const keysToMerge = [
+        `ksf_admin_viewed_notifications_${userUid}`,
+        `ksf_admin_read_notifications_${userUid}`,
+        `ksf_admin_dismissed_notifications_${userUid}`,
+      ];
+      for (const key of keysToMerge) {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          arr.forEach((id) => {
+            if (typeof id === 'string' && id) mergedInitial.add(id);
+          });
+        }
+      }
+    } catch (e) {
+      console.warn('[AdminNotificationBell] Error loading local per-user notification state:', e);
+    }
+    setViewedIds(new Set(mergedInitial));
+
+    // 2. Hydrate cross-device state from backend (MongoDB first, Firestore user subdoc fallback)
+    authFetch('/api/notifications/state')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.success || !Array.isArray(data.viewedIds)) return;
+        setViewedIds((prev) => {
+          const next = new Set<string>(prev);
+          data.viewedIds.forEach((id: unknown) => {
+            if (typeof id === 'string' && id) next.add(id);
+          });
+          persistViewedLocally(userUid, next);
+          return next;
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
   }, [userUid]);
+
+  const markNotificationsViewed = (itemsToMark: AdminNotification[]) => {
+    if (!userUid || itemsToMark.length === 0) return;
+    const idsToAdd = Array.from(new Set(itemsToMark.map((n) => n.id).filter(Boolean)));
+    if (idsToAdd.length === 0) return;
+
+    // 1. Optimistically hide immediately for this user
+    setViewedIds((prev) => {
+      const next = new Set<string>(prev);
+      idsToAdd.forEach((id) => next.add(id));
+      persistViewedLocally(userUid, next);
+      return next;
+    });
+
+    // 2. Persist permanently per user in MongoDB (with Firestore users/{uid}/notification_state/inbox fallback)
+    authFetch('/api/notifications/state/view', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notificationIds: idsToAdd.slice(0, 100) }),
+    }).catch(() => {});
+
+    // 3. Batch-update POS session admin_notifications docs in one Firestore writeBatch
+    const posIds = itemsToMark
+      .filter((n) => n.type === 'pos_session_started' && n.id)
+      .map((n) => n.id);
+    if (posIds.length > 0) {
+      posService.markNotificationsViewedBatch(posIds, userUid).catch(() => {});
+    }
+  };
 
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // 1. Subscribe to real-time order and product updates
+  // 1. Subscribe to real-time order and product updates (only when authorized staff)
   useEffect(() => {
+    if (!canReceivePosNotifs) {
+      setOrders([]);
+      setProducts([]);
+      return;
+    }
+
     const unsubOrders = orderService.subscribe((ords) => {
       setOrders(ords);
     });
@@ -178,7 +243,7 @@ export const AdminNotificationBell: React.FC = () => {
       unsubOrders();
       unsubProducts();
     };
-  }, []);
+  }, [canReceivePosNotifs]);
 
   // 2. Real-time subscription to POS Session Administrative Notifications (Admin & Super Admin ONLY)
   useEffect(() => {
@@ -272,7 +337,7 @@ export const AdminNotificationBell: React.FC = () => {
     }
   };
 
-  // Compute aggregated notifications list
+  // Compute aggregated unviewed notifications list (once viewed by this user, never shown again)
   const notifications: AdminNotification[] = useMemo(() => {
     const list: AdminNotification[] = [];
     const seenSessionIds = new Set<string>();
@@ -287,14 +352,13 @@ export const AdminNotificationBell: React.FC = () => {
         if (seenSessionIds.has(sessionId)) return;
         seenSessionIds.add(sessionId);
 
-        // Check if current admin has dismissed this notification
-        const isDismissed = dismissedIds.has(notifId) || 
-          Boolean(userUid && notif.dismissedBy && notif.dismissedBy.includes(userUid));
-        
-        if (isDismissed) return;
-
-        const isRead = readIds.has(notifId) || 
+        // Hide permanently for this user if already viewed, read, or dismissed
+        const alreadyViewed =
+          viewedIds.has(notifId) ||
+          Boolean(userUid && notif.dismissedBy && notif.dismissedBy.includes(userUid)) ||
           Boolean(userUid && notif.readBy && notif.readBy.includes(userUid));
+
+        if (alreadyViewed) return;
 
         list.push({
           id: notifId,
@@ -311,7 +375,7 @@ export const AdminNotificationBell: React.FC = () => {
           targetUrl: `/admin/pos?session=${sessionId}`,
           badgeTone: 'bg-indigo-100 text-indigo-800 border-indigo-200',
           iconTone: 'bg-indigo-50 text-indigo-600 border-indigo-100',
-          isRead,
+          isRead: false,
           isDismissed: false
         });
       });
@@ -321,7 +385,7 @@ export const AdminNotificationBell: React.FC = () => {
     const pendingOrders = orders.filter(o => o.status === 'pending');
     pendingOrders.forEach(o => {
       const notifId = `order-${o.id}`;
-      if (dismissedIds.has(notifId)) return;
+      if (viewedIds.has(notifId)) return;
 
       const itemCount = o.items.reduce((sum, it) => sum + it.quantity, 0);
       list.push({
@@ -333,7 +397,7 @@ export const AdminNotificationBell: React.FC = () => {
         targetUrl: '/admin/orders',
         badgeTone: 'bg-pink-100 text-[#E91E8C] border-pink-200',
         iconTone: 'bg-pink-50 text-[#E91E8C] border-pink-100',
-        isRead: readIds.has(notifId)
+        isRead: false
       });
     });
 
@@ -341,7 +405,7 @@ export const AdminNotificationBell: React.FC = () => {
     const outOfStockProds = products.filter(p => p.stock <= 0);
     outOfStockProds.forEach(p => {
       const notifId = `stock-out-${p.id}`;
-      if (dismissedIds.has(notifId)) return;
+      if (viewedIds.has(notifId)) return;
 
       list.push({
         id: notifId,
@@ -352,7 +416,7 @@ export const AdminNotificationBell: React.FC = () => {
         targetUrl: '/admin/products',
         badgeTone: 'bg-rose-100 text-rose-800 border-rose-200',
         iconTone: 'bg-rose-50 text-rose-600 border-rose-100',
-        isRead: readIds.has(notifId)
+        isRead: false
       });
     });
 
@@ -360,7 +424,7 @@ export const AdminNotificationBell: React.FC = () => {
     const lowStockProds = products.filter(p => p.stock > 0 && p.stock <= 5);
     lowStockProds.forEach(p => {
       const notifId = `stock-low-${p.id}`;
-      if (dismissedIds.has(notifId)) return;
+      if (viewedIds.has(notifId)) return;
 
       list.push({
         id: notifId,
@@ -371,18 +435,13 @@ export const AdminNotificationBell: React.FC = () => {
         targetUrl: '/admin/products',
         badgeTone: 'bg-amber-100 text-amber-800 border-amber-200',
         iconTone: 'bg-amber-50 text-amber-600 border-amber-100',
-        isRead: readIds.has(notifId)
+        isRead: false
       });
     });
 
-    // Sort: unread first, then by timestamp desc
-    return list.sort((a, b) => {
-      if (a.isRead !== b.isRead) {
-        return a.isRead ? 1 : -1;
-      }
-      return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
-    });
-  }, [canReceivePosNotifs, posNotifs, orders, products, readIds, dismissedIds, userUid]);
+    // Sort newest first
+    return list.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  }, [canReceivePosNotifs, posNotifs, orders, products, viewedIds, userUid]);
 
   // Counts
   const unreadCount = useMemo(() => {
@@ -415,80 +474,34 @@ export const AdminNotificationBell: React.FC = () => {
     return notifications;
   }, [notifications, activeFilter]);
 
-  // Mark all as read (Independent per recipient)
+  // Mark all currently visible notifications as viewed (merges with existing viewedIds; independent per user)
   const handleMarkAllAsRead = () => {
-    const allIds = new Set(notifications.map(n => n.id));
-    setReadIds(allIds);
-    try {
-      const storageKey = userUid ? `ksf_admin_read_notifications_${userUid}` : 'ksf_admin_read_notifications';
-      localStorage.setItem(storageKey, JSON.stringify(Array.from(allIds)));
-    } catch (e) {
-      console.error(e);
-    }
-    // Update individual POS session docs if applicable
-    notifications.forEach(n => {
-      if (n.type === 'pos_session_started' && n.id) {
-        posService.markNotificationRead(n.id, userUid);
-      }
-    });
+    markNotificationsViewed(notifications);
   };
 
-  // Click individual notification
+  // Click individual notification: permanently mark as viewed for this user & navigate
   const handleNotificationClick = (item: AdminNotification) => {
-    const next = new Set(readIds);
-    next.add(item.id);
-    setReadIds(next);
-    try {
-      const storageKey = userUid ? `ksf_admin_read_notifications_${userUid}` : 'ksf_admin_read_notifications';
-      localStorage.setItem(storageKey, JSON.stringify(Array.from(next)));
-    } catch (e) {
-      console.error(e);
-    }
-    if (item.type === 'pos_session_started' && item.id) {
-      posService.markNotificationRead(item.id, userUid);
-    }
+    markNotificationsViewed([item]);
     setIsOpen(false);
     navigate(item.targetUrl, {
       state: item.sessionId ? { targetSessionId: item.sessionId, liveView: true } : undefined
     });
   };
 
-  // Handle [ View Live POS ] button click
+  // Handle [ View Live POS ] button click: permanently mark as viewed for this user & navigate
   const handleViewLivePos = (e: React.MouseEvent, item: AdminNotification) => {
     e.stopPropagation();
-    const next = new Set(readIds);
-    next.add(item.id);
-    setReadIds(next);
-    try {
-      const storageKey = userUid ? `ksf_admin_read_notifications_${userUid}` : 'ksf_admin_read_notifications';
-      localStorage.setItem(storageKey, JSON.stringify(Array.from(next)));
-    } catch (err) {
-      console.error(err);
-    }
-    if (item.id) {
-      posService.markNotificationRead(item.id, userUid);
-    }
+    markNotificationsViewed([item]);
     setIsOpen(false);
     navigate(item.targetUrl || `/admin/pos?session=${item.sessionId}`, {
       state: { targetSessionId: item.sessionId, liveView: true }
     });
   };
 
-  // Handle [ Dismiss ] button click
+  // Handle [ Dismiss ] button click: permanently hide for this user
   const handleDismiss = (e: React.MouseEvent, item: AdminNotification) => {
     e.stopPropagation();
-    const next = new Set(dismissedIds);
-    next.add(item.id);
-    setDismissedIds(next);
-    try {
-      const storageKey = userUid ? `ksf_admin_dismissed_notifications_${userUid}` : 'ksf_admin_dismissed_notifications';
-      localStorage.setItem(storageKey, JSON.stringify(Array.from(next)));
-    } catch (err) {
-      console.error(err);
-    }
-    if (item.type === 'pos_session_started' && item.id) {
-      posService.markNotificationDismissed(item.id, userUid);
-    }
+    markNotificationsViewed([item]);
   };
 
   return (
@@ -890,10 +903,20 @@ export const AdminNotificationBell: React.FC = () => {
                             {isOrder ? 'Order' : isOutOfStock ? 'Out of Stock' : 'Low Stock'}
                           </span>
 
-                          <span className="text-[10px] font-extrabold text-[#E91E8C] flex items-center gap-0.5 group-hover:translate-x-0.5 transition-transform">
-                            <span>{isOrder ? 'Fulfill Order' : 'Inspect Stock'}</span>
-                            <ChevronRight size={11} />
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={(e) => handleDismiss(e, item)}
+                              className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-600 text-[9px] font-bold transition cursor-pointer"
+                              title="Dismiss this alert"
+                            >
+                              Dismiss
+                            </button>
+                            <span className="text-[10px] font-extrabold text-[#E91E8C] flex items-center gap-0.5 group-hover:translate-x-0.5 transition-transform">
+                              <span>{isOrder ? 'Fulfill Order' : 'Inspect Stock'}</span>
+                              <ChevronRight size={11} />
+                            </span>
+                          </div>
                         </div>
                       </div>
 

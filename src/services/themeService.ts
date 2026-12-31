@@ -1,4 +1,4 @@
-import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, sanitizeForFirestore } from './firebase';
 import {
   HomeThemeSettings,
@@ -1423,126 +1423,102 @@ class ThemeService {
       console.warn('[ThemeService] LocalStorage invoice load error:', err);
     }
 
-    // 3. Subscribe to Firestore real-time updates for site_settings/theme_home
-    try {
-      const docRef = doc(db, 'site_settings', 'theme_home');
-      onSnapshot(
-        docRef,
-        (snapshot) => {
-          if (snapshot.exists()) {
-            const data = snapshot.data() as HomeThemeSettings;
-            this.currentTheme = this.sanitizeTheme({ ...DEFAULT_HOME_THEME, ...data });
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(this.currentTheme));
-            this.notifyListeners();
-            try {
-              queryClient.setQueryData(queryKeys.settings.homeTheme(), this.currentTheme);
-            } catch {}
-          }
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.GET, 'site_settings/theme_home', false);
-        }
-      );
-    } catch (err) {
-      console.warn('[ThemeService] Firestore home listener init warning:', err);
-    }
+    // 3. Hydrate core storefront theme docs once with a 10-minute localStorage TTL
+    //    (replaces 5 permanent real-time onSnapshot listeners on every page load).
+    //    theme_invoice is lazy-loaded only when actually requested or subscribed.
+    void this.hydrateDocWithTtl('theme_home', STORAGE_KEY, (data) => {
+      this.currentTheme = this.sanitizeTheme({ ...DEFAULT_HOME_THEME, ...(data as HomeThemeSettings) });
+      this.notifyListeners();
+      try {
+        queryClient.setQueryData(queryKeys.settings.homeTheme(), this.currentTheme);
+      } catch {}
+    });
 
-    // 4. Subscribe to Firestore real-time updates for site_settings/theme_global
-    try {
-      const globalDocRef = doc(db, 'site_settings', 'theme_global');
-      onSnapshot(
-        globalDocRef,
-        (snapshot) => {
-          if (snapshot.exists()) {
-            const data = snapshot.data() as GlobalThemeSettings;
-            this.currentGlobalTheme = mergeGlobalTheme(data);
-            localStorage.setItem(GLOBAL_STORAGE_KEY, JSON.stringify(this.currentGlobalTheme));
-            applyGlobalThemeToDOM(this.currentGlobalTheme);
-            this.notifyGlobalListeners();
-            try {
-              queryClient.setQueryData(queryKeys.settings.globalTheme(), this.currentGlobalTheme);
-            } catch {}
-          }
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.GET, 'site_settings/theme_global', false);
-        }
-      );
-    } catch (err) {
-      console.warn('[ThemeService] Firestore global listener init warning:', err);
-    }
+    void this.hydrateDocWithTtl('theme_global', GLOBAL_STORAGE_KEY, (data) => {
+      this.currentGlobalTheme = mergeGlobalTheme(data as GlobalThemeSettings);
+      applyGlobalThemeToDOM(this.currentGlobalTheme);
+      this.notifyGlobalListeners();
+      try {
+        queryClient.setQueryData(queryKeys.settings.globalTheme(), this.currentGlobalTheme);
+      } catch {}
+    });
 
-    // 5. Subscribe to Firestore real-time updates for site_settings/theme_shop
-    try {
-      const shopDocRef = doc(db, 'site_settings', 'theme_shop');
-      onSnapshot(
-        shopDocRef,
-        (snapshot) => {
-          if (snapshot.exists()) {
-            const data = snapshot.data() as ShopThemeSettings;
-            this.currentShopTheme = { ...DEFAULT_SHOP_THEME, ...data };
-            localStorage.setItem(SHOP_STORAGE_KEY, JSON.stringify(this.currentShopTheme));
-            this.notifyShopListeners();
-            try {
-              queryClient.setQueryData(queryKeys.settings.shopTheme(), this.currentShopTheme);
-            } catch {}
-          }
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.GET, 'site_settings/theme_shop', false);
-        }
-      );
-    } catch (err) {
-      console.warn('[ThemeService] Firestore shop listener init warning:', err);
-    }
+    void this.hydrateDocWithTtl('theme_shop', SHOP_STORAGE_KEY, (data) => {
+      this.currentShopTheme = { ...DEFAULT_SHOP_THEME, ...(data as ShopThemeSettings) };
+      this.notifyShopListeners();
+      try {
+        queryClient.setQueryData(queryKeys.settings.shopTheme(), this.currentShopTheme);
+      } catch {}
+    });
 
-    // 6. Subscribe to Firestore real-time updates for site_settings/theme_pages
-    try {
-      const pagesDocRef = doc(db, 'site_settings', 'theme_pages');
-      onSnapshot(
-        pagesDocRef,
-        (snapshot) => {
-          if (snapshot.exists()) {
-            const data = snapshot.data() as Partial<PagesThemeSettings>;
-            this.currentPagesTheme = mergePagesTheme(data);
-            localStorage.setItem(PAGES_STORAGE_KEY, JSON.stringify(this.currentPagesTheme));
-            this.notifyPagesListeners();
-            try {
-              queryClient.setQueryData(queryKeys.settings.pagesTheme(), this.currentPagesTheme);
-            } catch {}
-          }
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.GET, 'site_settings/theme_pages', false);
-        }
-      );
-    } catch (err) {
-      console.warn('[ThemeService] Firestore pages listener init warning:', err);
-    }
+    void this.hydrateDocWithTtl('theme_pages', PAGES_STORAGE_KEY, (data) => {
+      this.currentPagesTheme = mergePagesTheme(data as Partial<PagesThemeSettings>);
+      this.notifyPagesListeners();
+      try {
+        queryClient.setQueryData(queryKeys.settings.pagesTheme(), this.currentPagesTheme);
+      } catch {}
+    });
+  }
 
-    // 7. Subscribe to Firestore real-time updates for site_settings/theme_invoice
+  private static readonly THEME_CACHE_TTL_MS = 10 * 60 * 1000;
+  private invoiceThemeLoaded = false;
+
+  private isCacheFresh(storageKey: string): boolean {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
     try {
-      const invoiceDocRef = doc(db, 'site_settings', 'theme_invoice');
-      onSnapshot(
-        invoiceDocRef,
-        (snapshot) => {
-          if (snapshot.exists()) {
-            const data = snapshot.data() as Partial<InvoiceThemeSettings>;
-            this.currentInvoiceTheme = mergeInvoiceTheme(data);
-            localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(this.currentInvoiceTheme));
-            this.notifyInvoiceListeners();
-            try {
-              queryClient.setQueryData(queryKeys.settings.invoiceTheme(), this.currentInvoiceTheme);
-            } catch {}
-          }
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.GET, 'site_settings/theme_invoice', false);
-        }
-      );
-    } catch (err) {
-      console.warn('[ThemeService] Firestore invoice listener init warning:', err);
+      const hasData = Boolean(localStorage.getItem(storageKey));
+      const ts = Number(localStorage.getItem(`${storageKey}_ts`) || '0');
+      return hasData && ts > 0 && Date.now() - ts < ThemeService.THEME_CACHE_TTL_MS;
+    } catch {
+      return false;
     }
+  }
+
+  private markCacheTimestamp(storageKey: string): void {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      localStorage.setItem(`${storageKey}_ts`, String(Date.now()));
+    } catch {}
+  }
+
+  private async hydrateDocWithTtl(
+    docId: string,
+    storageKey: string,
+    onLoaded: (data: Record<string, any>) => void,
+    forceRefresh = false
+  ): Promise<void> {
+    if (typeof window === 'undefined') return;
+    if (!forceRefresh && this.isCacheFresh(storageKey)) return;
+
+    try {
+      const snap = await getDoc(doc(db, 'site_settings', docId));
+      if (snap.exists()) {
+        const data = snap.data() as Record<string, any>;
+        onLoaded(data);
+        try {
+          if (docId === 'theme_home') localStorage.setItem(storageKey, JSON.stringify(this.currentTheme));
+          else if (docId === 'theme_global') localStorage.setItem(storageKey, JSON.stringify(this.currentGlobalTheme));
+          else if (docId === 'theme_shop') localStorage.setItem(storageKey, JSON.stringify(this.currentShopTheme));
+          else if (docId === 'theme_pages') localStorage.setItem(storageKey, JSON.stringify(this.currentPagesTheme));
+          else if (docId === 'theme_invoice') localStorage.setItem(storageKey, JSON.stringify(this.currentInvoiceTheme));
+        } catch {}
+      }
+      this.markCacheTimestamp(storageKey);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `site_settings/${docId}`, false);
+    }
+  }
+
+  private ensureInvoiceThemeLoaded(): void {
+    if (this.invoiceThemeLoaded) return;
+    this.invoiceThemeLoaded = true;
+    void this.hydrateDocWithTtl('theme_invoice', INVOICE_STORAGE_KEY, (data) => {
+      this.currentInvoiceTheme = mergeInvoiceTheme(data as Partial<InvoiceThemeSettings>);
+      this.notifyInvoiceListeners();
+      try {
+        queryClient.setQueryData(queryKeys.settings.invoiceTheme(), this.currentInvoiceTheme);
+      } catch {}
+    });
   }
 
   public getHomeTheme(): HomeThemeSettings {
@@ -1562,6 +1538,7 @@ class ThemeService {
   }
 
   public getInvoiceTheme(): InvoiceThemeSettings {
+    this.ensureInvoiceThemeLoaded();
     return this.currentInvoiceTheme;
   }
 
@@ -1572,6 +1549,7 @@ class ThemeService {
     });
     this.currentTheme = updated;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    this.markCacheTimestamp(STORAGE_KEY);
     this.notifyListeners();
     try {
       queryClient.setQueryData(queryKeys.settings.homeTheme(), updated);
@@ -1593,6 +1571,7 @@ class ThemeService {
     });
     this.currentGlobalTheme = updated;
     localStorage.setItem(GLOBAL_STORAGE_KEY, JSON.stringify(updated));
+    this.markCacheTimestamp(GLOBAL_STORAGE_KEY);
     applyGlobalThemeToDOM(updated);
     this.notifyGlobalListeners();
     try {
@@ -1684,6 +1663,7 @@ class ThemeService {
     };
     this.currentShopTheme = updated;
     localStorage.setItem(SHOP_STORAGE_KEY, JSON.stringify(updated));
+    this.markCacheTimestamp(SHOP_STORAGE_KEY);
     this.notifyShopListeners();
     try {
       queryClient.setQueryData(queryKeys.settings.shopTheme(), updated);
@@ -1705,6 +1685,7 @@ class ThemeService {
     });
     this.currentPagesTheme = updated;
     localStorage.setItem(PAGES_STORAGE_KEY, JSON.stringify(updated));
+    this.markCacheTimestamp(PAGES_STORAGE_KEY);
     this.notifyPagesListeners();
     try {
       queryClient.setQueryData(queryKeys.settings.pagesTheme(), updated);
@@ -1726,6 +1707,7 @@ class ThemeService {
     });
     this.currentInvoiceTheme = updated;
     localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(updated));
+    this.markCacheTimestamp(INVOICE_STORAGE_KEY);
     this.notifyInvoiceListeners();
     try {
       queryClient.setQueryData(queryKeys.settings.invoiceTheme(), updated);
@@ -1801,6 +1783,7 @@ class ThemeService {
   }
 
   public subscribeInvoice(listener: (invoiceTheme: InvoiceThemeSettings) => void): () => void {
+    this.ensureInvoiceThemeLoaded();
     this.invoiceListeners.push(listener);
     listener(this.currentInvoiceTheme);
     return () => {

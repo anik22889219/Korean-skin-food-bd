@@ -9,6 +9,7 @@ import {
   query, 
   where, 
   orderBy,
+  limit,
   runTransaction,
   onSnapshot 
 } from 'firebase/firestore';
@@ -117,12 +118,14 @@ export async function createCreatorReel(params: {
     console.warn('Could not verify creator status pre-check:', creatorErr);
   }
 
-  // 3. Enforce 1 video/day limit & check duplicates for this creator
+  // 3. Enforce 1 video/day limit & check duplicates using indexed, bounded queries
   try {
     const myReelsSnap = await getDocs(
       query(
         collection(db, CREATOR_REELS_COLLECTION),
-        where('creatorUserId', '==', params.creatorUserId)
+        where('creatorUserId', '==', params.creatorUserId),
+        orderBy('createdAt', 'desc'),
+        limit(50)
       )
     );
     const myReels: CreatorReel[] = [];
@@ -137,24 +140,34 @@ export async function createCreatorReel(params: {
     }
 
     if (normalizedUrl) {
-      const allReelsSnap = await getDocs(collection(db, CREATOR_REELS_COLLECTION));
-      for (const reelDoc of allReelsSnap.docs) {
-        const existing = reelDoc.data() as CreatorReel;
-        if (!existing) continue;
+      const dupChecks: Promise<boolean>[] = [
+        getDocs(
+          query(
+            collection(db, CREATOR_REELS_COLLECTION),
+            where('normalizedFacebookUrl', '==', normalizedUrl),
+            limit(1)
+          )
+        ).then((snap) => !snap.empty),
+      ];
 
-        if (existing.normalizedFacebookUrl || existing.facebookPostUrl) {
-          const isDuplicate = areFacebookUrlsEqual(
-            existing.normalizedFacebookUrl || existing.facebookPostUrl || '',
-            normalizedUrl
-          );
-          if (isDuplicate) {
-            throw new Error('This Facebook Reel/Post URL has already been submitted to the creator program.');
-          }
-        }
+      if (facebookPostId) {
+        dupChecks.push(
+          getDocs(
+            query(
+              collection(db, CREATOR_REELS_COLLECTION),
+              where('facebookPostId', '==', facebookPostId),
+              limit(1)
+            )
+          ).then((snap) => !snap.empty)
+        );
+      }
 
-        if (facebookPostId && existing.facebookPostId && existing.facebookPostId === facebookPostId) {
-          throw new Error('This Facebook Reel/Post ID has already been submitted to the creator program.');
-        }
+      const [hasSameUrl, hasSamePostId] = await Promise.all(dupChecks);
+      if (hasSameUrl) {
+        throw new Error('This Facebook Reel/Post URL has already been submitted to the creator program.');
+      }
+      if (hasSamePostId) {
+        throw new Error('This Facebook Reel/Post ID has already been submitted to the creator program.');
       }
     }
   } catch (dupErr: any) {
@@ -224,19 +237,20 @@ export async function createCreatorReel(params: {
 /**
  * Fetch reels uploaded by a specific creator
  */
-export async function getCreatorReels(creatorUserId: string): Promise<CreatorReel[]> {
+export async function getCreatorReels(creatorUserId: string, maxDocs = 50): Promise<CreatorReel[]> {
   try {
     const q = query(
       collection(db, CREATOR_REELS_COLLECTION),
-      where('creatorUserId', '==', creatorUserId)
+      where('creatorUserId', '==', creatorUserId),
+      orderBy('createdAt', 'desc'),
+      limit(Math.min(Math.max(1, maxDocs), 100))
     );
     const querySnap = await getDocs(q);
     const reels: CreatorReel[] = [];
     querySnap.forEach((d) => {
       reels.push(d.data() as CreatorReel);
     });
-    // Sort client-side newest first
-    return reels.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return reels;
   } catch (error) {
     console.error('Error fetching creator reels:', error);
     handleFirestoreError(error, OperationType.LIST, CREATOR_REELS_COLLECTION, false);
@@ -245,16 +259,22 @@ export async function getCreatorReels(creatorUserId: string): Promise<CreatorRee
 }
 
 /**
- * Fetch all creator reels for Admin moderation
+ * Fetch bounded recent creator reels for Admin moderation
  */
-export async function getAllCreatorReelsForAdmin(): Promise<CreatorReel[]> {
+export async function getAllCreatorReelsForAdmin(maxDocs = 100): Promise<CreatorReel[]> {
   try {
-    const querySnap = await getDocs(collection(db, CREATOR_REELS_COLLECTION));
+    const querySnap = await getDocs(
+      query(
+        collection(db, CREATOR_REELS_COLLECTION),
+        orderBy('createdAt', 'desc'),
+        limit(Math.min(Math.max(1, maxDocs), 200))
+      )
+    );
     const reels: CreatorReel[] = [];
     querySnap.forEach((d) => {
       reels.push(d.data() as CreatorReel);
     });
-    return reels.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return reels;
   } catch (error) {
     console.error('Error fetching all reels for admin:', error);
     handleFirestoreError(error, OperationType.LIST, CREATOR_REELS_COLLECTION, false);
@@ -362,11 +382,14 @@ export async function deleteCreatorReel(
  */
 export function subscribeToCreatorReels(
   creatorUserId: string,
-  onUpdate: (reels: CreatorReel[]) => void
+  onUpdate: (reels: CreatorReel[]) => void,
+  maxDocs = 50
 ) {
   const q = query(
     collection(db, CREATOR_REELS_COLLECTION),
-    where('creatorUserId', '==', creatorUserId)
+    where('creatorUserId', '==', creatorUserId),
+    orderBy('createdAt', 'desc'),
+    limit(Math.min(Math.max(1, maxDocs), 100))
   );
 
   return onSnapshot(
@@ -376,7 +399,6 @@ export function subscribeToCreatorReels(
       snap.forEach((d) => {
         list.push(d.data() as CreatorReel);
       });
-      list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       onUpdate(list);
     },
     (err) => {
@@ -387,18 +409,24 @@ export function subscribeToCreatorReels(
 }
 
 /**
- * Real-time subscription to ALL creator reels for Admin panel
+ * Real-time subscription to recent creator reels for Admin panel (bounded)
  */
-export function subscribeToAllReelsForAdmin(onUpdate: (reels: CreatorReel[]) => void) {
-  const colRef = collection(db, CREATOR_REELS_COLLECTION);
+export function subscribeToAllReelsForAdmin(
+  onUpdate: (reels: CreatorReel[]) => void,
+  maxDocs = 100
+) {
+  const q = query(
+    collection(db, CREATOR_REELS_COLLECTION),
+    orderBy('createdAt', 'desc'),
+    limit(Math.min(Math.max(1, maxDocs), 200))
+  );
   return onSnapshot(
-    colRef,
+    q,
     (snap) => {
       const list: CreatorReel[] = [];
       snap.forEach((d) => {
         list.push(d.data() as CreatorReel);
       });
-      list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       onUpdate(list);
     },
     (err) => {

@@ -148,14 +148,13 @@ class FcmPushService {
       // 5. Persist Token record to Firestore and backend
       await this.saveTokenToFirestore(token, userId, userRole);
 
-      // Also notify backend server
+      // Also notify backend server with authenticated Bearer token
       try {
-        await fetch('/api/notifications/register-token', {
+        await authFetch('/api/notifications/register-token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             token,
-            userId: userId || 'anonymous',
             userRole: userRole || 'staff',
             vapidKey: FCM_VAPID_KEY
           })

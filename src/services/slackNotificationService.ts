@@ -4,6 +4,7 @@ import { authFetch } from './apiClient';
 import { db, sanitizeForFirestore } from './firebase';
 import { doc, setDoc, updateDoc } from 'firebase/firestore';
 import { createSteadfastConsignment } from './steadfastService';
+import { postLogToMongo } from './mongoLogClient';
 
 export interface SlackNotificationLog {
   id: string;
@@ -320,7 +321,8 @@ async function processQueue() {
           slackErrorLogs.unshift(errLog);
           if (slackErrorLogs.length > 50) slackErrorLogs.pop();
 
-          if (db) {
+          const savedErrToMongo = await postLogToMongo('slack_error_logs', sanitizeForFirestore(errLog));
+          if (!savedErrToMongo && db) {
             try {
               await setDoc(doc(db, 'slack_error_logs', errLog.id), sanitizeForFirestore(errLog), { merge: true });
             } catch (e) {
@@ -434,7 +436,8 @@ export async function logAuditAction(
   auditLogsCache.unshift(auditRecord);
   if (auditLogsCache.length > 100) auditLogsCache.pop();
 
-  if (db) {
+  const savedAuditToMongo = await postLogToMongo('audit_logs', sanitizeForFirestore(auditRecord));
+  if (!savedAuditToMongo && db) {
     try {
       await setDoc(doc(db, 'audit_logs', auditRecord.id), sanitizeForFirestore(auditRecord), { merge: true });
     } catch (err) {

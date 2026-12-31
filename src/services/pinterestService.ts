@@ -1,4 +1,4 @@
-import { doc, getDoc, setDoc, onSnapshot, collection, getDocs } from 'firebase/firestore';
+import { doc, getDoc, setDoc, collection, getDocs, limit, query } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, auth } from './firebase';
 import { authFetch } from './apiClient';
 import { productService } from './productService';
@@ -62,6 +62,8 @@ export interface PinterestCatalogPreviewData {
 }
 
 const SETTINGS_STORAGE_KEY = 'ksf_pinterest_settings_cache_v1';
+const SETTINGS_STORAGE_TS_KEY = 'ksf_pinterest_settings_cache_v1_ts';
+const SETTINGS_CACHE_TTL_MS = 15 * 60 * 1000;
 
 export const DEFAULT_PINTEREST_SETTINGS: PinterestSettings = {
   domainVerification: {
@@ -116,12 +118,11 @@ function escapeCsv(s: any): string {
 class PinterestService {
   private currentSettings: PinterestSettings = { ...DEFAULT_PINTEREST_SETTINGS };
   private listeners: Set<(settings: PinterestSettings) => void> = new Set();
-  private isSubscribed = false;
-  private unsubscribeFirestore: (() => void) | null = null;
+  private hasHydrated = false;
 
   constructor() {
     this.loadFromLocalStorage();
-    this.initFirestoreListener();
+    void this.initFirestoreListener();
   }
 
   private loadFromLocalStorage() {
@@ -141,8 +142,20 @@ class PinterestService {
     if (typeof window === 'undefined' || !window.localStorage) return;
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+      localStorage.setItem(SETTINGS_STORAGE_TS_KEY, String(Date.now()));
     } catch {
       // ignore
+    }
+  }
+
+  private isLocalCacheFresh(): boolean {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    try {
+      const hasData = Boolean(localStorage.getItem(SETTINGS_STORAGE_KEY));
+      const ts = Number(localStorage.getItem(SETTINGS_STORAGE_TS_KEY) || '0');
+      return hasData && ts > 0 && Date.now() - ts < SETTINGS_CACHE_TTL_MS;
+    } catch {
+      return false;
     }
   }
 
@@ -175,33 +188,29 @@ class PinterestService {
     };
   }
 
-  public initFirestoreListener() {
-    if (typeof window === 'undefined' || this.isSubscribed) return;
-    this.isSubscribed = true;
+  public async initFirestoreListener(forceRefresh = false): Promise<void> {
+    if (typeof window === 'undefined') return;
+    if (!forceRefresh && (this.hasHydrated || this.isLocalCacheFresh())) {
+      this.hasHydrated = true;
+      this.updateMetaTag(this.currentSettings.domainVerification.verificationCode);
+      return;
+    }
+    this.hasHydrated = true;
 
     try {
-      const docRef = doc(db, 'settings', 'pinterest');
-      this.unsubscribeFirestore = onSnapshot(
-        docRef,
-        (snap) => {
-          if (snap.exists()) {
-            const data = snap.data();
-            const merged = this.mergeWithDefaults(data as Partial<PinterestSettings>);
-            this.currentSettings = merged;
-            this.saveToLocalStorage(merged);
-            this.notifyListeners();
-            this.updateMetaTag(merged.domainVerification.verificationCode);
-          } else if (auth.currentUser) {
-            // First time seeding when signed in
-            this.saveSettings(DEFAULT_PINTEREST_SETTINGS).catch(() => {});
-          }
-        },
-        (error) => {
-          console.warn('[PinterestService] Firestore snapshot error (using local cache):', error.message);
-        }
-      );
-    } catch (e) {
-      console.warn('[PinterestService] Failed to bind Firestore snapshot listener:', e);
+      const snap = await getDoc(doc(db, 'settings', 'pinterest'));
+      if (snap.exists()) {
+        const merged = this.mergeWithDefaults(snap.data() as Partial<PinterestSettings>);
+        this.currentSettings = merged;
+        this.saveToLocalStorage(merged);
+        this.notifyListeners();
+        this.updateMetaTag(merged.domainVerification.verificationCode);
+      } else {
+        this.saveToLocalStorage(this.currentSettings);
+        this.updateMetaTag(this.currentSettings.domainVerification.verificationCode);
+      }
+    } catch (error: any) {
+      console.warn('[PinterestService] Firestore fetch notice (using local cache):', error?.message || error);
     }
   }
 
@@ -373,7 +382,7 @@ class PinterestService {
     if (!rawProducts || rawProducts.length === 0) {
       try {
         if (db) {
-          const snap = await getDocs(collection(db, 'products'));
+          const snap = await getDocs(query(collection(db, 'products'), limit(400)));
           const prods: any[] = [];
           snap.forEach((d) => prods.push({ id: d.id, ...d.data() }));
           rawProducts = prods;

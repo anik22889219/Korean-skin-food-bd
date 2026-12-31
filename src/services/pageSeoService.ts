@@ -2,7 +2,9 @@ import {
   collection,
   deleteDoc,
   doc,
-  onSnapshot,
+  getDocs,
+  limit,
+  query,
   setDoc,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, sanitizeForFirestore } from './firebase';
@@ -52,9 +54,39 @@ export interface DiscoveredWebsitePage {
   product?: Product;
 }
 
+const SEO_CACHE_KEY = 'ksf_seo_pages_cache_v1';
+const SEO_CACHE_TTL_MS = 10 * 60 * 1000;
+
 let pagesCache: PageSeoConfig[] = [];
 const subscribers = new Set<(pages: PageSeoConfig[]) => void>();
-let listenerInitialized = false;
+let fetchInFlight: Promise<PageSeoConfig[]> | null = null;
+let lastFetchedAt = 0;
+
+function loadSeoLocalCache() {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const raw = localStorage.getItem(SEO_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { items?: PageSeoConfig[]; ts?: number };
+    if (Array.isArray(parsed.items)) {
+      pagesCache = parsed.items;
+      lastFetchedAt = Number(parsed.ts || 0);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function saveSeoLocalCache(items: PageSeoConfig[]) {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    localStorage.setItem(SEO_CACHE_KEY, JSON.stringify({ items, ts: Date.now() }));
+  } catch {
+    // ignore
+  }
+}
+
+loadSeoLocalCache();
 
 function notifySubscribers() {
   subscribers.forEach((cb) => {
@@ -66,53 +98,56 @@ function notifySubscribers() {
   });
 }
 
-function ensureListener() {
-  if (listenerInitialized || typeof window === 'undefined') return;
-  listenerInitialized = true;
-  try {
-    onSnapshot(
-      collection(db, 'seo_pages'),
-      (snapshot) => {
-        const items: PageSeoConfig[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as PageSeoConfig;
-          if (data && data.path) {
-            items.push({
-              ...data,
-              id: docSnap.id || data.id,
-              path: normalizeSeoPath(data.path),
-            });
-          }
-        });
-        pagesCache = items;
-        notifySubscribers();
-      },
-      (err) => {
-        console.warn('[PageSeoService] seo_pages onSnapshot warning:', err);
-        if (
-          err?.code === 'permission-denied' ||
-          err?.message?.includes('permission') ||
-          err?.message?.includes('Permission')
-        ) {
-          handleFirestoreError(err, OperationType.GET, 'seo_pages', false);
-        }
-      }
-    );
-  } catch (err) {
-    console.warn('[PageSeoService] Listener init warning:', err);
+function ensureLoaded(forceRefresh = false): void {
+  if (typeof window === 'undefined') return;
+  if (!forceRefresh && lastFetchedAt > 0 && Date.now() - lastFetchedAt < SEO_CACHE_TTL_MS) {
+    return;
   }
-}
+  if (fetchInFlight && !forceRefresh) return;
 
-ensureListener();
+  fetchInFlight = (async () => {
+    try {
+      const snapshot = await getDocs(query(collection(db, 'seo_pages'), limit(200)));
+      const items: PageSeoConfig[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data() as PageSeoConfig;
+        if (data && data.path) {
+          items.push({
+            ...data,
+            id: docSnap.id || data.id,
+            path: normalizeSeoPath(data.path),
+          });
+        }
+      });
+      pagesCache = items;
+      lastFetchedAt = Date.now();
+      saveSeoLocalCache(items);
+      notifySubscribers();
+      return items;
+    } catch (err: any) {
+      console.warn('[PageSeoService] seo_pages fetch warning:', err?.message || err);
+      if (
+        err?.code === 'permission-denied' ||
+        err?.message?.includes('permission') ||
+        err?.message?.includes('Permission')
+      ) {
+        handleFirestoreError(err, OperationType.GET, 'seo_pages', false);
+      }
+      return pagesCache;
+    } finally {
+      fetchInFlight = null;
+    }
+  })();
+}
 
 export const pageSeoService = {
   getAll(): PageSeoConfig[] {
-    ensureListener();
+    ensureLoaded();
     return pagesCache;
   },
 
   subscribe(callback: (pages: PageSeoConfig[]) => void): () => void {
-    ensureListener();
+    ensureLoaded();
     subscribers.add(callback);
     callback(pagesCache);
     return () => {
@@ -121,7 +156,7 @@ export const pageSeoService = {
   },
 
   getForPath(pathWithQuery?: string, pathnameFallback?: string): PageSeoConfig | null {
-    ensureListener();
+    ensureLoaded();
     if (!pathWithQuery && !pathnameFallback) return null;
 
     if (pathWithQuery) {
@@ -184,6 +219,8 @@ export const pageSeoService = {
     try {
       await setDoc(doc(db, 'seo_pages', id), sanitized);
       pagesCache = [...pagesCache.filter((p) => p.id !== id), sanitized];
+      lastFetchedAt = Date.now();
+      saveSeoLocalCache(pagesCache);
       notifySubscribers();
       if (!sanitized.noindex && !sanitized.path.startsWith('/admin')) {
         import('./indexNowService')
@@ -203,6 +240,8 @@ export const pageSeoService = {
     try {
       await deleteDoc(doc(db, 'seo_pages', id));
       pagesCache = pagesCache.filter((p) => p.id !== id);
+      lastFetchedAt = Date.now();
+      saveSeoLocalCache(pagesCache);
       notifySubscribers();
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `seo_pages/${id}`);

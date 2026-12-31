@@ -8,6 +8,7 @@ import { normalizeProductPricing } from '../utils/pricing';
 import { queryClient } from '../lib/queryClient';
 import { queryKeys } from '../lib/queryKeys';
 import { posOfflineStorage } from './posOfflineStorage';
+import { fetchLogsFromMongo, postLogToMongo } from './mongoLogClient';
 
 // Ensure products cache starts with INITIAL_PRODUCTS for instant availability
 let productsCache: Product[] = INITIAL_PRODUCTS;
@@ -56,8 +57,8 @@ async function seedInitialProductsIfMissing(existingDocsCount: number) {
   isSeedingDone = true;
 }
 
-// Subscribe to real-time changes in products
-onSnapshot(collection(db, 'products'), (snapshot) => {
+// Subscribe to real-time changes in products (bounded to prevent unbounded full-collection scans)
+onSnapshot(query(collection(db, 'products'), limit(400)), (snapshot) => {
   const prods: Product[] = [];
   snapshot.forEach((docSnap) => {
     const rawData = docSnap.data() as Product;
@@ -180,7 +181,7 @@ export const productService = {
       return productsCache;
     }
     try {
-      const snap = await getDocs(collection(db, 'products'));
+      const snap = await getDocs(query(collection(db, 'products'), limit(400)));
       const prods: Product[] = [];
       snap.forEach((docSnap) => {
         const rawData = docSnap.data() as Product;
@@ -481,18 +482,38 @@ export const productService = {
     endDate?: string;
   } = {}): Promise<InventoryLog[]> {
     const { limitCount = 50, startAfterCreatedAt, productId, startDate, endDate } = options;
+    const safeLimit = Math.min(Math.max(limitCount, 1), 100);
+
+    // 1. Prefer MongoDB log store (zero Firestore reads)
+    const mongoRes = await fetchLogsFromMongo<InventoryLog>('inventory_logs', {
+      limit: safeLimit,
+      before: startAfterCreatedAt,
+      productId,
+      startDate,
+      endDate,
+    });
+    if (mongoRes) {
+      return mongoRes.items;
+    }
+
+    // 2. Bounded Firestore fallback (uses composite index on productId + createdAt when filtered)
     try {
-      let q = query(collection(db, 'inventory_logs'), orderBy('createdAt', 'desc'));
+      let q = productId
+        ? query(
+            collection(db, 'inventory_logs'),
+            where('productId', '==', productId),
+            orderBy('createdAt', 'desc')
+          )
+        : query(collection(db, 'inventory_logs'), orderBy('createdAt', 'desc'));
       if (startAfterCreatedAt) {
         q = query(q, startAfter(startAfterCreatedAt));
       }
-      q = query(q, limit(limitCount));
+      q = query(q, limit(safeLimit));
       const snap = await getDocs(q);
       const logs: InventoryLog[] = [];
       snap.forEach((d) => {
         const item = d.data() as InventoryLog;
         let match = true;
-        if (productId && item.productId !== productId) match = false;
         if (startDate && new Date(item.createdAt).getTime() < new Date(startDate).getTime()) match = false;
         if (endDate && new Date(item.createdAt).getTime() > new Date(endDate).getTime()) match = false;
         if (match) {
@@ -511,21 +532,44 @@ export const productService = {
     type?: string;
     source?: string;
     limitCount?: number;
+    startAfterCreatedAt?: string;
     startDate?: string;
     endDate?: string;
   }): Promise<StockMovement[]> {
+    const safeLimit = Math.min(Math.max(options?.limitCount || 50, 1), 100);
+
+    // 1. Prefer MongoDB log store (zero Firestore reads)
+    const mongoRes = await fetchLogsFromMongo<StockMovement>('stock_movements', {
+      limit: safeLimit,
+      before: options?.startAfterCreatedAt,
+      productId: options?.productId,
+      type: options?.type,
+      source: options?.source,
+      startDate: options?.startDate,
+      endDate: options?.endDate,
+    });
+    if (mongoRes) {
+      return mongoRes.items;
+    }
+
+    // 2. Bounded Firestore fallback
     try {
-      const q = query(
-        collection(db, 'stock_movements'),
-        orderBy('createdAt', 'desc'),
-        limit(options?.limitCount || 200)
-      );
+      let q = options?.productId
+        ? query(
+            collection(db, 'stock_movements'),
+            where('productId', '==', options.productId),
+            orderBy('createdAt', 'desc')
+          )
+        : query(collection(db, 'stock_movements'), orderBy('createdAt', 'desc'));
+      if (options?.startAfterCreatedAt) {
+        q = query(q, startAfter(options.startAfterCreatedAt));
+      }
+      q = query(q, limit(safeLimit));
       const snap = await getDocs(q);
       const movements: StockMovement[] = [];
       snap.forEach((d) => {
         const item = d.data() as StockMovement;
         let match = true;
-        if (options?.productId && item.productId !== options.productId) match = false;
         if (options?.type && item.type !== options.type) match = false;
         if (options?.source && item.source !== options.source) match = false;
         if (options?.startDate && new Date(item.createdAt).getTime() < new Date(options.startDate).getTime()) match = false;
@@ -580,8 +624,15 @@ export const productService = {
       id,
       createdAt: new Date().toISOString()
     };
-    stockMovementsCache = [newMovement, ...stockMovementsCache];
-    setDoc(doc(db, 'stock_movements', id), sanitizeForFirestore(newMovement)).catch(console.error);
+    stockMovementsCache = [newMovement, ...stockMovementsCache].slice(0, 100);
+    // Offload write to MongoDB first; fallback to Firestore only if MongoDB is unavailable
+    postLogToMongo('stock_movements', sanitizeForFirestore(newMovement))
+      .then((saved) => {
+        if (!saved) {
+          return setDoc(doc(db, 'stock_movements', id), sanitizeForFirestore(newMovement));
+        }
+      })
+      .catch(console.error);
     return newMovement;
   },
 
@@ -638,11 +689,17 @@ export const productService = {
       createdAt: new Date().toISOString()
     };
     
-    // Update local cache synchronously
-    inventoryLogsCache = [newLog, ...inventoryLogsCache];
+    // Update local cache synchronously (bounded in-memory ring)
+    inventoryLogsCache = [newLog, ...inventoryLogsCache].slice(0, 100);
 
-    // Save to Firestore asynchronously
-    setDoc(doc(db, 'inventory_logs', logId), sanitizeForFirestore(newLog)).catch(console.error);
+    // Offload write to MongoDB first; fallback to Firestore only if MongoDB is unavailable
+    postLogToMongo('inventory_logs', sanitizeForFirestore(newLog))
+      .then((saved) => {
+        if (!saved) {
+          return setDoc(doc(db, 'inventory_logs', logId), sanitizeForFirestore(newLog));
+        }
+      })
+      .catch(console.error);
   },
 
   getStockReceipts(): StockReceipt[] {

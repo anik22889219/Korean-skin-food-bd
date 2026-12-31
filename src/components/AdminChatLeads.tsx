@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { collection, doc, updateDoc, deleteDoc, onSnapshot, query, orderBy, Timestamp } from 'firebase/firestore';
+import React, { useState, useEffect, useRef } from 'react';
+import { collection, doc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, startAfter, getDocs, QueryDocumentSnapshot, Timestamp } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { posService } from '../services/posService';
 import { ChatLead, ChatLeadItem, OrderItem } from '../types';
@@ -27,6 +27,10 @@ import { motion, AnimatePresence } from 'motion/react';
 
 export function AdminChatLeads() {
   const [leads, setLeads] = useState<ChatLead[]>([]);
+  const olderLeadsRef = useRef<ChatLead[]>([]);
+  const [lastLeadDoc, setLastLeadDoc] = useState<QueryDocumentSnapshot | null>(null);
+  const [hasMoreLeads, setHasMoreLeads] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedLeadId, setExpandedLeadId] = useState<string | null>(null);
@@ -39,29 +43,39 @@ export function AdminChatLeads() {
   // Notification states
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
+  const LEADS_PAGE_SIZE = 50;
+
+  const mapLeadDoc = (docSnap: QueryDocumentSnapshot): ChatLead => {
+    const data = docSnap.data();
+    return {
+      id: docSnap.id,
+      customer_name: data.customer_name || 'WhatsApp Chat Lead',
+      customer_phone: data.customer_phone || '',
+      customer_address: data.customer_address || '',
+      items: data.items || [],
+      total: data.total || 0,
+      conversation_summary: data.conversation_summary || '',
+      status: data.status || 'sent_to_whatsapp',
+      created_at: data.created_at,
+      last_updated_at: data.last_updated_at
+    };
+  };
+
   useEffect(() => {
     setLoading(true);
-    // Listen to chat_leads in real-time
-    const q = query(collection(db, 'chat_leads'), orderBy('created_at', 'desc'));
+    // Listen to the 50 most recent chat_leads in real-time; older records load on demand
+    const q = query(collection(db, 'chat_leads'), orderBy('created_at', 'desc'), limit(LEADS_PAGE_SIZE));
     
     const unsubscribe = onSnapshot(q, (snapshot) => {
-      const fetchedLeads: ChatLead[] = [];
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data();
-        fetchedLeads.push({
-          id: docSnap.id,
-          customer_name: data.customer_name || 'WhatsApp Chat Lead',
-          customer_phone: data.customer_phone || '',
-          customer_address: data.customer_address || '',
-          items: data.items || [],
-          total: data.total || 0,
-          conversation_summary: data.conversation_summary || '',
-          status: data.status || 'sent_to_whatsapp',
-          created_at: data.created_at,
-          last_updated_at: data.last_updated_at
-        });
-      });
-      setLeads(fetchedLeads);
+      const fetchedLeads: ChatLead[] = snapshot.docs.map(mapLeadDoc);
+      const lastVisible = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
+      const liveIds = new Set(fetchedLeads.map((l) => l.id));
+      const keptOlder = olderLeadsRef.current.filter((l) => !liveIds.has(l.id));
+      setLeads([...fetchedLeads, ...keptOlder]);
+      if (olderLeadsRef.current.length === 0) {
+        setLastLeadDoc(lastVisible);
+        setHasMoreLeads(snapshot.docs.length === LEADS_PAGE_SIZE);
+      }
       setLoading(false);
       setError(null);
     }, (err) => {
@@ -72,6 +86,40 @@ export function AdminChatLeads() {
 
     return () => unsubscribe();
   }, []);
+
+  const handleLoadMoreLeads = async () => {
+    if (!lastLeadDoc || loadingMore || !hasMoreLeads) return;
+    setLoadingMore(true);
+    try {
+      const nextQ = query(
+        collection(db, 'chat_leads'),
+        orderBy('created_at', 'desc'),
+        startAfter(lastLeadDoc),
+        limit(LEADS_PAGE_SIZE + 1)
+      );
+      const snap = await getDocs(nextQ);
+      const hasMore = snap.docs.length > LEADS_PAGE_SIZE;
+      const pageDocs = hasMore ? snap.docs.slice(0, LEADS_PAGE_SIZE) : snap.docs;
+      const nextLeads = pageDocs.map(mapLeadDoc);
+
+      const existingOlderIds = new Set(olderLeadsRef.current.map((l) => l.id));
+      olderLeadsRef.current = [
+        ...olderLeadsRef.current,
+        ...nextLeads.filter((l) => !existingOlderIds.has(l.id)),
+      ];
+      setLeads((prev) => {
+        const existing = new Set(prev.map((l) => l.id));
+        return [...prev, ...nextLeads.filter((l) => !existing.has(l.id))];
+      });
+      setLastLeadDoc(pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : lastLeadDoc);
+      setHasMoreLeads(hasMore);
+    } catch (err) {
+      console.error('Error loading more chat_leads:', err);
+      showToast('Failed to load older leads', 'error');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   // Show temporary toast notification
   const showToast = (text: string, type: 'success' | 'error' = 'success') => {
@@ -744,6 +792,19 @@ export function AdminChatLeads() {
                 </div>
               ))}
             </div>
+
+            {hasMoreLeads && (
+              <div className="p-4 border-t border-pink-50 flex justify-center">
+                <button
+                  type="button"
+                  onClick={handleLoadMoreLeads}
+                  disabled={loadingMore}
+                  className="px-4 py-2 rounded-xl border border-pink-200 bg-white text-xs font-bold text-pink-700 hover:bg-pink-50 disabled:opacity-50 transition cursor-pointer"
+                >
+                  {loadingMore ? 'Loading older leads...' : 'Load More Leads'}
+                </button>
+              </div>
+            )}
           </div>
         )}
 

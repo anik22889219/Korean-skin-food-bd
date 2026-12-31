@@ -1,7 +1,8 @@
 import React from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
-import { BarChart3, Bot, Boxes, ShoppingBag, Sparkles, MessageCircle, CreditCard, Palette, ShieldCheck, Search, Megaphone, Users, ChevronRight, Store, FileText, Landmark, Receipt, Building2, Percent, Layers, MessageSquareQuote, SlidersHorizontal } from 'lucide-react';
+import { BarChart3, Bot, Boxes, ShoppingBag, Sparkles, MessageCircle, CreditCard, Palette, ShieldCheck, Search, Megaphone, Users, ChevronRight, FileText, Landmark, Receipt, Building2, Percent, Layers, MessageSquareQuote, SlidersHorizontal } from 'lucide-react';
+import { DailyChannelOrdersChart } from './DailyChannelOrdersChart';
 
 interface AdminNavCard { title: string; description: string; to: string; icon: React.ElementType; tone: string; iconTone: string; badge?: string; }
 
@@ -53,25 +54,7 @@ export const AdminDashboardHome: React.FC = () => {
 
   return (
     <div className="min-h-full pb-8">
-      <section className="relative overflow-hidden rounded-[28px] border border-pink-100 bg-gradient-to-br from-white via-[#FFF8FB] to-pink-50 p-5 sm:p-6 lg:p-7 shadow-sm">
-        <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-pink-200/30 blur-3xl" />
-        <div className="absolute -bottom-28 left-1/3 h-56 w-56 rounded-full bg-purple-200/20 blur-3xl" />
-        <div className="relative flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <div className="mb-2 flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.18em] text-pink-600"><Sparkles size={13} />Korean Skin Food BD · Admin Command Center</div>
-            <h1 className="text-2xl font-black tracking-tight text-slate-900 sm:text-3xl">Assalamu Alaikum, {profile?.name || 'Administrator'}</h1>
-            <p className="mt-2 max-w-2xl text-xs leading-5 text-slate-500 sm:text-sm">Everything you need to run the K-Beauty store, manage AI automation and keep daily operations moving.</p>
-          </div>
-          <button onClick={() => navigate('/')} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-2xl border border-pink-200 bg-white px-4 py-2.5 text-xs font-extrabold text-slate-700 shadow-sm transition hover:border-pink-300 hover:bg-pink-50"><Store size={15} className="text-pink-600" />View Storefront</button>
-        </div>
-      </section>
-
-      <section className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-2xl border border-pink-100 bg-white p-3 shadow-sm"><span className="text-[9px] font-black uppercase tracking-wider text-slate-400">Store</span><div className="mt-1 flex items-center gap-1.5 text-xs font-extrabold text-emerald-600"><span className="h-2 w-2 rounded-full bg-emerald-500" />Operational</div></div>
-        <div className="rounded-2xl border border-pink-100 bg-white p-3 shadow-sm"><span className="text-[9px] font-black uppercase tracking-wider text-slate-400">AI System</span><div className="mt-1 flex items-center gap-1.5 text-xs font-extrabold text-pink-600"><Bot size={13} />Agent Ready</div></div>
-        <div className="rounded-2xl border border-pink-100 bg-white p-3 shadow-sm"><span className="text-[9px] font-black uppercase tracking-wider text-slate-400">Operations</span><div className="mt-1 flex items-center gap-1.5 text-xs font-extrabold text-blue-600"><BarChart3 size={13} />Monitoring</div></div>
-        <div className="rounded-2xl border border-pink-100 bg-white p-3 shadow-sm"><span className="text-[9px] font-black uppercase tracking-wider text-slate-400">Access</span><div className="mt-1 flex items-center gap-1.5 text-xs font-extrabold text-violet-600"><Users size={13} />{profile?.role === 'super_admin' ? 'Super Admin' : 'Staff'}</div></div>
-      </section>
+      <DailyChannelOrdersChart />
 
       <section className="mt-5">
         <div className="mb-3 flex items-end justify-between px-1"><div><h2 className="text-base font-black tracking-tight text-slate-900 sm:text-lg">Admin Navigation</h2><p className="mt-0.5 text-[11px] text-slate-400">Choose a workspace to continue</p></div><span className="hidden rounded-full bg-pink-50 px-2.5 py-1 text-[9px] font-black uppercase tracking-wider text-pink-600 sm:inline-flex">{visibleNavCards.length} Workspaces</span></div>

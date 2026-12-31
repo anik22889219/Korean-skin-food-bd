@@ -4,7 +4,10 @@ import {
   collection,
   deleteDoc,
   doc,
-  onSnapshot,
+  getDocs,
+  limit,
+  orderBy,
+  query,
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
@@ -107,12 +110,52 @@ class ArticleService {
     isDeleted: false,
   }));
   private isFirestoreSynced = false;
+  private lastFetchedAt = 0;
+  private fetchInFlight: Promise<void> | null = null;
+  private static readonly ARTICLES_CACHE_KEY = 'ksf_articles_cache_v1';
+  private static readonly ARTICLES_CACHE_TTL_MS = 10 * 60 * 1000;
   private publicSubscribers = new Set<(articles: SkincareGuide[]) => void>();
   private adminSubscribers = new Set<(articles: SkincareGuide[]) => void>();
 
   constructor() {
+    this.loadLocalCache();
     this.rebuildCache();
-    this.initFirestoreListener();
+  }
+
+  private loadLocalCache() {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      const raw = localStorage.getItem(ArticleService.ARTICLES_CACHE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { items?: SkincareGuide[]; ts?: number };
+      if (Array.isArray(parsed.items)) {
+        const nextMap = new Map<string, SkincareGuide>();
+        parsed.items.forEach((item) => {
+          const key = (item.slug || item.id || '').toLowerCase();
+          if (key) nextMap.set(key, item);
+        });
+        this.remoteDocsMap = nextMap;
+        this.lastFetchedAt = Number(parsed.ts || 0);
+        this.isFirestoreSynced = true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private saveLocalCache() {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      localStorage.setItem(
+        ArticleService.ARTICLES_CACHE_KEY,
+        JSON.stringify({
+          items: Array.from(this.remoteDocsMap.values()),
+          ts: this.lastFetchedAt || Date.now(),
+        })
+      );
+    } catch {
+      // ignore
+    }
   }
 
   private rebuildCache() {
@@ -139,39 +182,50 @@ class ArticleService {
     );
   }
 
-  private initFirestoreListener() {
+  private ensureLoaded(forceRefresh = false) {
     if (typeof window === 'undefined') return;
-
-    try {
-      const articlesRef = collection(db, 'educational_articles');
-      onSnapshot(
-        articlesRef,
-        (snapshot) => {
-          const nextRemoteMap = new Map<string, SkincareGuide>();
-          snapshot.forEach((docSnap) => {
-            const data = docSnap.data() as SkincareGuide;
-            const slugKey = (data.slug || docSnap.id).toLowerCase();
-            nextRemoteMap.set(slugKey, {
-              ...data,
-              id: data.id || docSnap.id,
-              slug: data.slug || docSnap.id,
-              status: data.status === 'draft' ? 'draft' : 'published',
-              isDeleted: Boolean(data.isDeleted),
-            });
-          });
-
-          this.remoteDocsMap = nextRemoteMap;
-          this.rebuildCache();
-          this.isFirestoreSynced = true;
-          this.notifySubscribers();
-        },
-        (err) => {
-          handleFirestoreError(err, OperationType.GET, 'educational_articles', false);
-        }
-      );
-    } catch (e) {
-      console.warn('[ArticleService] Listener setup notice:', e);
+    if (
+      !forceRefresh &&
+      this.lastFetchedAt > 0 &&
+      Date.now() - this.lastFetchedAt < ArticleService.ARTICLES_CACHE_TTL_MS
+    ) {
+      return;
     }
+    if (this.fetchInFlight && !forceRefresh) return;
+
+    this.fetchInFlight = (async () => {
+      try {
+        const q = query(
+          collection(db, 'educational_articles'),
+          orderBy('publishedDate', 'desc'),
+          limit(60)
+        );
+        const snapshot = await getDocs(q);
+        const nextRemoteMap = new Map<string, SkincareGuide>();
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as SkincareGuide;
+          const slugKey = (data.slug || docSnap.id).toLowerCase();
+          nextRemoteMap.set(slugKey, {
+            ...data,
+            id: data.id || docSnap.id,
+            slug: data.slug || docSnap.id,
+            status: data.status === 'draft' ? 'draft' : 'published',
+            isDeleted: Boolean(data.isDeleted),
+          });
+        });
+
+        this.remoteDocsMap = nextRemoteMap;
+        this.rebuildCache();
+        this.isFirestoreSynced = true;
+        this.lastFetchedAt = Date.now();
+        this.saveLocalCache();
+        this.notifySubscribers();
+      } catch (err: any) {
+        handleFirestoreError(err, OperationType.GET, 'educational_articles', false);
+      } finally {
+        this.fetchInFlight = null;
+      }
+    })();
   }
 
   private getFilteredPublicArticles(): SkincareGuide[] {
@@ -183,6 +237,7 @@ class ArticleService {
   }
 
   public subscribe(callback: (articles: SkincareGuide[]) => void): () => void {
+    this.ensureLoaded();
     this.publicSubscribers.add(callback);
     callback(this.getFilteredPublicArticles());
     return () => {
@@ -191,6 +246,7 @@ class ArticleService {
   }
 
   public subscribeAdmin(callback: (articles: SkincareGuide[]) => void): () => void {
+    this.ensureLoaded(true);
     this.adminSubscribers.add(callback);
     callback(this.getFilteredAdminArticles());
     return () => {

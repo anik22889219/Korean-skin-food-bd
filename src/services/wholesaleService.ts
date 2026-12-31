@@ -14,7 +14,10 @@ import {
   serverTimestamp,
   query,
   where,
-  orderBy
+  orderBy,
+  limit,
+  startAfter,
+  QueryDocumentSnapshot
 } from 'firebase/firestore';
 
 function normalizeTimestampToIso(val: any): string {
@@ -699,7 +702,7 @@ export const wholesaleService = {
       if (!linkedUserId && existing.email?.trim()) {
         try {
           const emailSnap = await getDocs(
-            query(collection(db, 'users'), where('email', '==', existing.email.trim()))
+            query(collection(db, 'users'), where('email', '==', existing.email.trim()), limit(1))
           );
           if (!emailSnap.empty) {
             linkedUserId = emailSnap.docs[0].id;
@@ -709,7 +712,21 @@ export const wholesaleService = {
         }
       }
 
-      await setDoc(
+      const targetUserId = linkedUserId || customerId;
+      const userRef = doc(db, 'users', targetUserId);
+      let shouldSyncUser = !customerId.startsWith('ws_req_');
+      if (!shouldSyncUser) {
+        try {
+          const userSnap = await getDoc(userRef);
+          shouldSyncUser = userSnap.exists();
+        } catch {
+          shouldSyncUser = false;
+        }
+      }
+
+      // Atomic write batch: update wholesale_customers and users together
+      const batch = writeBatch(db);
+      batch.set(
         wsRef,
         sanitizeForFirestore({
           status: 'active',
@@ -726,31 +743,25 @@ export const wholesaleService = {
         { merge: true }
       );
 
-      // Sync to users collection so user immediately receives Wholesale Portal access
-      const targetUserId = linkedUserId || customerId;
-      try {
-        const userRef = doc(db, 'users', targetUserId);
-        const userSnap = await getDoc(userRef);
-        if (userSnap.exists() || !customerId.startsWith('ws_req_')) {
-          await setDoc(
-            userRef,
-            sanitizeForFirestore({
-              uid: targetUserId,
-              ...(existing.name ? { name: existing.name } : {}),
-              ...(existing.phone ? { phone: existing.phone } : {}),
-              ...(existing.email ? { email: existing.email } : {}),
-              ...(existing.businessName ? { businessName: existing.businessName } : {}),
-              wholesaleAccess: true,
-              wholesaleStatus: 'active',
-              creditLimit,
-              updatedAt: serverTimestamp()
-            }),
-            { merge: true }
-          );
-        }
-      } catch (uErr) {
-        console.warn('[WholesaleService] Note: could not sync user document on approval:', uErr);
+      if (shouldSyncUser) {
+        batch.set(
+          userRef,
+          sanitizeForFirestore({
+            uid: targetUserId,
+            ...(existing.name ? { name: existing.name } : {}),
+            ...(existing.phone ? { phone: existing.phone } : {}),
+            ...(existing.email ? { email: existing.email } : {}),
+            ...(existing.businessName ? { businessName: existing.businessName } : {}),
+            wholesaleAccess: true,
+            wholesaleStatus: 'active',
+            creditLimit,
+            updatedAt: serverTimestamp()
+          }),
+          { merge: true }
+        );
       }
+
+      await batch.commit();
     } catch (err) {
       console.error('[WholesaleService] Approve wholesale request failed:', err);
       handleFirestoreError(err, OperationType.UPDATE, `wholesale_customers/${customerId}`);
@@ -775,7 +786,20 @@ export const wholesaleService = {
       const wsSnap = await getDoc(wsRef);
       const existing = wsSnap.exists() ? (wsSnap.data() as Partial<WholesaleCustomer>) : {};
 
-      await setDoc(
+      const linkedUserId = existing.userId || customerId;
+      let userExists = false;
+      const userRef = linkedUserId && !linkedUserId.startsWith('ws_req_') ? doc(db, 'users', linkedUserId) : null;
+      if (userRef) {
+        try {
+          const userSnap = await getDoc(userRef);
+          userExists = userSnap.exists();
+        } catch {
+          userExists = false;
+        }
+      }
+
+      const batch = writeBatch(db);
+      batch.set(
         wsRef,
         sanitizeForFirestore({
           status: 'rejected',
@@ -788,22 +812,15 @@ export const wholesaleService = {
         { merge: true }
       );
 
-      const linkedUserId = existing.userId || customerId;
-      if (linkedUserId && !linkedUserId.startsWith('ws_req_')) {
-        try {
-          const userRef = doc(db, 'users', linkedUserId);
-          const userSnap = await getDoc(userRef);
-          if (userSnap.exists()) {
-            await updateDoc(userRef, {
-              wholesaleAccess: false,
-              wholesaleStatus: 'rejected',
-              updatedAt: serverTimestamp()
-            });
-          }
-        } catch (uErr) {
-          console.warn('[WholesaleService] Note: could not sync user document on rejection:', uErr);
-        }
+      if (userRef && userExists) {
+        batch.update(userRef, {
+          wholesaleAccess: false,
+          wholesaleStatus: 'rejected',
+          updatedAt: serverTimestamp()
+        });
       }
+
+      await batch.commit();
     } catch (err) {
       console.error('[WholesaleService] Reject wholesale request failed:', err);
       handleFirestoreError(err, OperationType.UPDATE, `wholesale_customers/${customerId}`);
@@ -849,9 +866,10 @@ export const wholesaleService = {
         updatedAt: new Date().toISOString()
       };
 
-      await setDoc(wholesaleDocRef, sanitizeForFirestore(updatePayload), { merge: true });
+      const batch = writeBatch(db);
+      batch.set(wholesaleDocRef, sanitizeForFirestore(updatePayload), { merge: true });
 
-      // Synchronize wholesaleAccess & status to users/{customerId} doc
+      // Synchronize wholesaleAccess & status to users/{customerId} doc in the same atomic batch
       if (data.wholesaleAccess !== undefined || data.status !== undefined) {
         const userUpdates: any = { updatedAt: serverTimestamp() };
         if (data.wholesaleAccess !== undefined) {
@@ -860,12 +878,10 @@ export const wholesaleService = {
         if (data.status !== undefined) {
           userUpdates.wholesaleStatus = data.status;
         }
-        try {
-          await setDoc(userDocRef, userUpdates, { merge: true });
-        } catch (uErr) {
-          console.warn('[WholesaleService] Note: could not sync user document:', uErr);
-        }
+        batch.set(userDocRef, userUpdates, { merge: true });
       }
+
+      await batch.commit();
     } catch (err) {
       console.error('[WholesaleService] Admin update failed:', err);
       handleFirestoreError(err, OperationType.UPDATE, `wholesale_customers/${customerId}`);
@@ -941,31 +957,37 @@ export const wholesaleService = {
     };
 
     try {
+      const batch = writeBatch(db);
       const wholesaleDocRef = doc(db, 'wholesale_customers', newCustomerId);
-      await setDoc(wholesaleDocRef, sanitizeForFirestore(customerPayload));
+      batch.set(wholesaleDocRef, sanitizeForFirestore(customerPayload));
 
-      // Also create user placeholder doc
+      // Atomically create user placeholder doc in the same batch
       const userDocRef = doc(db, 'users', newCustomerId);
-      await setDoc(userDocRef, sanitizeForFirestore({
-        uid: newCustomerId,
-        name: customerPayload.name,
-        phone: customerPayload.phone,
-        email: customerPayload.email || '',
-        businessName: customerPayload.businessName,
-        pageName: customerPayload.pageName,
-        businessType: customerPayload.businessType,
-        location: customerPayload.location,
-        address: customerPayload.businessAddress,
-        businessAddress: customerPayload.businessAddress,
-        role: 'customer',
-        wholesaleAccess: customerPayload.wholesaleAccess,
-        wholesaleStatus: customerPayload.status,
-        creditLimit: customerPayload.creditLimit,
-        currentDue: 0,
-        createdAt: nowIso,
-        updatedAt: serverTimestamp()
-      }), { merge: true });
+      batch.set(
+        userDocRef,
+        sanitizeForFirestore({
+          uid: newCustomerId,
+          name: customerPayload.name,
+          phone: customerPayload.phone,
+          email: customerPayload.email || '',
+          businessName: customerPayload.businessName,
+          pageName: customerPayload.pageName,
+          businessType: customerPayload.businessType,
+          location: customerPayload.location,
+          address: customerPayload.businessAddress,
+          businessAddress: customerPayload.businessAddress,
+          role: 'customer',
+          wholesaleAccess: customerPayload.wholesaleAccess,
+          wholesaleStatus: customerPayload.status,
+          creditLimit: customerPayload.creditLimit,
+          currentDue: 0,
+          createdAt: nowIso,
+          updatedAt: serverTimestamp()
+        }),
+        { merge: true }
+      );
 
+      await batch.commit();
       return customerPayload;
     } catch (err) {
       console.error('[WholesaleService] Error creating manual wholesale customer:', err);
@@ -982,9 +1004,11 @@ export const wholesaleService = {
     try {
       const customersMap = new Map<string, WholesaleCustomer>();
 
-      // 1. Fetch from wholesale_customers
+      // 1. Fetch bounded page from wholesale_customers
       try {
-        const snap = await getDocs(collection(db, 'wholesale_customers'));
+        const snap = await getDocs(
+          query(collection(db, 'wholesale_customers'), orderBy('createdAt', 'desc'), limit(100))
+        );
         snap.forEach(docSnap => {
           const cData = { id: docSnap.id, ...docSnap.data() } as WholesaleCustomer;
           customersMap.set(docSnap.id, cData);
@@ -993,9 +1017,13 @@ export const wholesaleService = {
         console.warn('[WholesaleService] Error reading wholesale_customers:', wsErr);
       }
 
-      // 2. Fetch users who have wholesaleAccess === true
+      // 2. Fetch bounded users who have wholesaleAccess === true
       try {
-        const qUsers = query(collection(db, 'users'), where('wholesaleAccess', '==', true));
+        const qUsers = query(
+          collection(db, 'users'),
+          where('wholesaleAccess', '==', true),
+          limit(100)
+        );
         const userSnap = await getDocs(qUsers);
         userSnap.forEach(uDoc => {
           const u = uDoc.data();
@@ -1086,19 +1114,23 @@ export const wholesaleService = {
       callback(list);
     };
 
-    const unsubWs = onSnapshot(collection(db, 'wholesale_customers'), (snap) => {
-      const list: WholesaleCustomer[] = [];
-      snap.forEach(docSnap => {
-        list.push({ id: docSnap.id, ...docSnap.data() } as WholesaleCustomer);
-      });
-      wsCustomers = list;
-      emitMerged();
-    }, (err) => {
-      console.warn('[WholesaleService] wholesale_customers subscription warning:', err);
-    });
+    const unsubWs = onSnapshot(
+      query(collection(db, 'wholesale_customers'), orderBy('createdAt', 'desc'), limit(100)),
+      (snap) => {
+        const list: WholesaleCustomer[] = [];
+        snap.forEach(docSnap => {
+          list.push({ id: docSnap.id, ...docSnap.data() } as WholesaleCustomer);
+        });
+        wsCustomers = list;
+        emitMerged();
+      },
+      (err) => {
+        console.warn('[WholesaleService] wholesale_customers subscription warning:', err);
+      }
+    );
 
     const unsubUsers = onSnapshot(
-      query(collection(db, 'users'), where('wholesaleAccess', '==', true)), 
+      query(collection(db, 'users'), where('wholesaleAccess', '==', true), limit(100)), 
       (snap) => {
         const list: WholesaleCustomer[] = [];
         snap.forEach(docSnap => {
@@ -1139,6 +1171,32 @@ export const wholesaleService = {
     return () => {
       unsubWs();
       unsubUsers();
+    };
+  },
+
+  /**
+   * Cursor-paginated wholesale customers fetcher for large partner directories.
+   */
+  async fetchWholesaleCustomersPage(options: {
+    pageSize?: number;
+    startAfterDoc?: QueryDocumentSnapshot | null;
+  } = {}): Promise<{
+    items: WholesaleCustomer[];
+    lastDoc: QueryDocumentSnapshot | null;
+    hasMore: boolean;
+  }> {
+    const pageSize = Math.min(Math.max(1, options.pageSize || 50), 100);
+    const constraints: any[] = [orderBy('createdAt', 'desc'), limit(pageSize + 1)];
+    if (options.startAfterDoc) {
+      constraints.push(startAfter(options.startAfterDoc));
+    }
+    const snap = await getDocs(query(collection(db, 'wholesale_customers'), ...constraints));
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    return {
+      items: docs.map((d) => ({ id: d.id, ...d.data() } as WholesaleCustomer)),
+      lastDoc: docs.length > 0 ? docs[docs.length - 1] : null,
+      hasMore,
     };
   }
 };
@@ -1181,13 +1239,6 @@ export const wholesaleLedgerService = {
       const newPaid = currentPaid + paymentData.amount;
       const newDue = currentDue - paymentData.amount;
 
-      await updateDoc(customerRef, {
-        totalPaid: newPaid,
-        totalDue: newDue,
-        currentDue: newDue,
-        updatedAt: nowIso
-      });
-
       const paymentDoc = {
         id: paymentId,
         wholesaleCustomerId: paymentData.wholesaleCustomerId,
@@ -1202,7 +1253,17 @@ export const wholesaleLedgerService = {
         ...(paymentData.orderId ? { orderId: paymentData.orderId } : {})
       };
 
-      await setDoc(paymentRef, paymentDoc);
+      // Atomically update customer due balance and write payment ledger entry
+      const batch = writeBatch(db);
+      batch.update(customerRef, {
+        totalPaid: newPaid,
+        totalDue: newDue,
+        currentDue: newDue,
+        updatedAt: nowIso
+      });
+      batch.set(paymentRef, paymentDoc);
+      await batch.commit();
+
       return paymentDoc;
     }
   },
@@ -1222,13 +1283,13 @@ export const wholesaleLedgerService = {
       createdAt: normalizeTimestampToIso(raw?.createdAt) || new Date().toISOString()
     });
 
-    // 1. Prefer direct authenticated Firestore queries (avoids server REST 20-doc limit & empty fallback)
+    // 1. Prefer direct authenticated Firestore queries (bounded to 100 entries)
     try {
       const merged = new Map<string, any>();
       const queryList = candidateIds.flatMap((id) => [
-        getDocs(query(collection(db, 'wholesale_payments'), where('wholesaleCustomerId', '==', id))).catch(() => null),
-        getDocs(query(collection(db, 'wholesale_payments'), where('userId', '==', id))).catch(() => null),
-        getDocs(query(collection(db, 'wholesale_payments'), where('customerId', '==', id))).catch(() => null)
+        getDocs(query(collection(db, 'wholesale_payments'), where('wholesaleCustomerId', '==', id), limit(100))).catch(() => null),
+        getDocs(query(collection(db, 'wholesale_payments'), where('userId', '==', id), limit(100))).catch(() => null),
+        getDocs(query(collection(db, 'wholesale_payments'), where('customerId', '==', id), limit(100))).catch(() => null)
       ]);
       const snaps = await Promise.all(queryList);
       snaps.forEach((snap) => {

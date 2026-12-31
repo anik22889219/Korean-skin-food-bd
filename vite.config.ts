@@ -89,9 +89,37 @@ export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss(), lucideDirectImportsPlugin()],
     resolve: {
+      dedupe: ['react', 'react-dom', 'react-router', 'react-router-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+    },
+    optimizeDeps: {
+      entries: ['index.html'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-router-dom',
+        '@tanstack/react-query',
+        'lucide-react',
+        'firebase/analytics',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+        'firebase/functions',
+        'firebase/messaging',
+        'html2canvas',
+        'jspdf',
+        'jspdf-autotable',
+        'motion/react',
+        'qrcode.react',
+        'recharts',
+        '@zxing/browser',
+        '@zxing/library',
+      ],
     },
     build: {
       sourcemap: false,

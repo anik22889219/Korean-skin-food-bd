@@ -8,6 +8,7 @@ import {
   query, 
   where,
   runTransaction,
+  writeBatch,
   onSnapshot 
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, sanitizeForFirestore } from './firebase';
@@ -231,21 +232,27 @@ export async function updateCreatorProfileData(
   data: Partial<Pick<CreatorProfile, 'displayName' | 'username' | 'profileImage' | 'bio' | 'phone' | 'facebookUrl' | 'instagramUrl' | 'niche' | 'shippingAddress' | 'socialLinks'>>
 ): Promise<void> {
   try {
+    const nowIso = new Date().toISOString();
     const docRef = doc(db, CREATORS_COLLECTION, creatorId);
-    const updatePayload = {
-      ...data,
-      updatedAt: new Date().toISOString(),
-    };
-    await updateDoc(docRef, updatePayload);
+    const publicRef = doc(db, PUBLIC_CREATORS_COLLECTION, creatorId);
 
-    // Keep public_creators synchronized
-    syncPublicCreatorProfile({
-      creatorId,
-      displayName: data.displayName,
-      username: data.username,
-      profileImage: data.profileImage,
-      bio: data.bio,
-    }).catch(err => console.warn('Could not sync public profile:', err));
+    const creatorUpdate = sanitizeForFirestore({
+      ...data,
+      updatedAt: nowIso,
+    });
+
+    const publicUpdate = sanitizeForFirestore({
+      ...(data.displayName !== undefined ? { displayName: data.displayName } : {}),
+      ...(data.username !== undefined ? { username: data.username } : {}),
+      ...(data.profileImage !== undefined ? { profileImage: data.profileImage } : {}),
+      ...(data.bio !== undefined ? { bio: data.bio } : {}),
+      updatedAt: nowIso,
+    });
+
+    const batch = writeBatch(db);
+    batch.update(docRef, creatorUpdate);
+    batch.update(publicRef, publicUpdate);
+    await batch.commit();
   } catch (error) {
     console.error('Error updating creator profile:', error);
     handleFirestoreError(error, OperationType.UPDATE, `${CREATORS_COLLECTION}/${creatorId}`);

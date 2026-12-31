@@ -85,3 +85,17 @@
 12. **Payload 12 (Cross-User Wholesale Order Cancellation)**:
     - Request: Customer A attempts `POST /api/wholesale/orders/ord_customer_b/cancel`
     - Expected Result: `403 Forbidden`
+
+---
+
+## 5. Phase 2 Hardening Audit (Owner-Only Isolation & Abuse Prevention)
+
+### Additional Vulnerabilities Identified & Fixed
+1. **Collection Listing Bypass (`users`, `orders`, `wholesale_orders`, `product_reviews`)**: Combined `allow read` rules with `resource == null` allowed non-staff users to probe existence or bypass list filtering. Fixed by strictly separating `allow get` and `allow list` and removing `resource == null` from all `list` rules.
+2. **Unverified Email Match on Orders**: `orders/{orderId}` matched `request.auth.token.email` without requiring `isEmailVerified()`. Fixed by gating email matches with `isEmailVerified()`.
+3. **Denylist Shadow Updates (`users`, `public_creators`, `creator_reels`)**: Self-update rules used `!affectedKeys().hasAny([...])` instead of strict `affectedKeys().hasOnly([...])` allowlists, enabling unknown-field injection. Fixed with strict `hasOnly()` allowlists.
+4. **Unvalidated `public_creators` Create**: Any authenticated user could create `public_creators/{uid}` with forged `totalPoints: 999999` or `status: 'approved'`. Fixed with `isValidPublicCreatorCreate` enforcing initial zero metrics and `status == 'pending'`.
+5. **Unauthenticated `fcm_tokens` Overwrite**: `fcm_tokens/{tokenId}` permitted unauthenticated `create`/`update`, allowing token hijacking. Fixed by requiring `isSignedIn()` and `userId == request.auth.uid` on writes (and matching existing `resource.data.userId` on update/delete).
+6. **Unbounded Public Writes (`chat_leads`, `support_tickets`, `orders`, `product_reviews`)**: `chat_leads` and `support_tickets` had `allow create: if true;` with zero schema or size bounds. Fixed with strict field allowlists, type checks, and string/list size limits.
+7. **Per-User Notification Isolation**: Added `users/{userId}/notification_state/{docId}` strictly scoped to `request.auth.uid == userId`, with `viewedIds` capped at 300 entries, paired with MongoDB `user_notification_states` storage via authenticated `/api/notifications/state`.
+

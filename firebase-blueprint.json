@@ -879,6 +879,21 @@
         }
       },
       "required": ["updatedAt", "totalOrdersMapped", "areas"]
+    },
+    "UserNotificationState": {
+      "title": "UserNotificationState",
+      "description": "Per-user viewed/dismissed notification IDs so viewed notifications never reappear for that user",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "viewedIds": {
+          "type": "array",
+          "maxItems": 300,
+          "items": { "type": "string", "maxLength": 160 }
+        },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["userId", "viewedIds", "updatedAt"]
     }
   },
   "firestore": {
@@ -1029,6 +1044,10 @@
     "/users/{userId}/routines/{routineId}": {
       "schema": "CustomerRoutine",
       "description": "Customer saved AM/PM skincare routines"
+    },
+    "/users/{userId}/notification_state/{docId}": {
+      "schema": "UserNotificationState",
+      "description": "Per-user viewed/dismissed notification IDs (fallback when MongoDB is unconfigured)"
     },
     "/seo_pages/{pageId}": {
       "schema": "SeoPage",

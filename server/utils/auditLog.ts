@@ -1,5 +1,6 @@
 import { doc, setDoc } from 'firebase/firestore';
 import { getServerDb, setFirestoreDocWithToken } from '../config/firebase';
+import { writeLogToMongo } from '../config/mongodb';
 import { logger } from './logger';
 import { stripUndefinedFields } from './validators';
 
@@ -14,7 +15,6 @@ export interface AuditLogInput {
 }
 
 export async function writeAuditLog(input: AuditLogInput, idToken?: string): Promise<void> {
-  const db = getServerDb();
   const id = `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const entry = stripUndefinedFields({
     id,
@@ -34,14 +34,23 @@ export async function writeAuditLog(input: AuditLogInput, idToken?: string): Pro
     entityId: input.entityId,
   });
 
+  // 1. Offload audit log writes to MongoDB first to reduce Firestore write quota
+  const savedToMongo = await writeLogToMongo('audit_logs', entry);
+  if (savedToMongo) {
+    return;
+  }
+
+  // 2. Fallback to Firestore only when MONGODB_URI is not configured
   try {
     if (idToken) {
       await setFirestoreDocWithToken('audit_logs', id, entry, idToken, false);
       return;
     }
+    const db = getServerDb();
     if (!db) return;
     await setDoc(doc(db, 'audit_logs', id), entry);
   } catch (err: any) {
     logger.warn('audit', 'Failed to persist audit_logs document', { error: err?.message });
   }
 }
+

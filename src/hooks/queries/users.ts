@@ -11,11 +11,14 @@ export function useUsers() {
   return useQuery({
     queryKey: queryKeys.users.list(),
     queryFn: async () => {
-      return userService.getUsers();
+      return userService.fetchUsers();
     },
     staleTime: 5 * 60 * 1000, // 5 minutes
     gcTime: 30 * 60 * 1000,
-    initialData: () => userService.getUsers(),
+    initialData: () => {
+      const cached = userService.getUsers();
+      return cached.length > 0 ? cached : undefined;
+    },
   });
 }
 
@@ -29,7 +32,7 @@ export function useUser(uid?: string) {
     queryKey: queryKeys.users.detail(uid),
     queryFn: async () => {
       if (!uid) return null;
-      return userService.getUserById(uid) || null;
+      return userService.fetchUserById(uid);
     },
     enabled: Boolean(uid),
     staleTime: 5 * 60 * 1000,

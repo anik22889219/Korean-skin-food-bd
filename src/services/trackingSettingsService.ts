@@ -1,4 +1,4 @@
-import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, auth } from './firebase';
 import { authFetch } from './apiClient';
 
@@ -34,6 +34,8 @@ export interface TrackingSettings {
 }
 
 const SETTINGS_STORAGE_KEY = 'ksf_tracking_settings_cache_v2';
+const SETTINGS_STORAGE_TS_KEY = 'ksf_tracking_settings_cache_v2_ts';
+const SETTINGS_CACHE_TTL_MS = 15 * 60 * 1000;
 
 export const DEFAULT_TRACKING_SETTINGS: TrackingSettings = {
   gtm: {
@@ -125,12 +127,11 @@ export function validateFacebookApiVersion(version: string): { isValid: boolean;
 class TrackingSettingsService {
   private currentSettings: TrackingSettings = { ...DEFAULT_TRACKING_SETTINGS };
   private listeners: Set<(settings: TrackingSettings) => void> = new Set();
-  private isSubscribed = false;
-  private unsubscribeFirestore: (() => void) | null = null;
+  private hasHydrated = false;
 
   constructor() {
     this.loadFromLocalStorage();
-    this.initFirestoreListener();
+    void this.initFirestoreListener();
   }
 
   private loadFromLocalStorage() {
@@ -150,8 +151,20 @@ class TrackingSettingsService {
     if (typeof window === 'undefined' || !window.localStorage) return;
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+      localStorage.setItem(SETTINGS_STORAGE_TS_KEY, String(Date.now()));
     } catch {
       // ignore
+    }
+  }
+
+  private isLocalCacheFresh(): boolean {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    try {
+      const hasData = Boolean(localStorage.getItem(SETTINGS_STORAGE_KEY));
+      const ts = Number(localStorage.getItem(SETTINGS_STORAGE_TS_KEY) || '0');
+      return hasData && ts > 0 && Date.now() - ts < SETTINGS_CACHE_TTL_MS;
+    } catch {
+      return false;
     }
   }
 
@@ -188,32 +201,26 @@ class TrackingSettingsService {
     };
   }
 
-  public initFirestoreListener() {
-    if (typeof window === 'undefined' || this.isSubscribed) return;
-    this.isSubscribed = true;
+  public async initFirestoreListener(forceRefresh = false): Promise<void> {
+    if (typeof window === 'undefined') return;
+    if (!forceRefresh && (this.hasHydrated || this.isLocalCacheFresh())) {
+      this.hasHydrated = true;
+      return;
+    }
+    this.hasHydrated = true;
 
     try {
-      const docRef = doc(db, 'settings', 'tracking');
-      this.unsubscribeFirestore = onSnapshot(
-        docRef,
-        (snap) => {
-          if (snap.exists()) {
-            const data = snap.data();
-            const merged = this.mergeWithDefaults(data as Partial<TrackingSettings>);
-            this.currentSettings = merged;
-            this.saveToLocalStorage(merged);
-            this.notifyListeners();
-          } else if (auth.currentUser) {
-            // Seed defaults only when an authenticated user is active
-            this.saveSettings(DEFAULT_TRACKING_SETTINGS).catch(() => {});
-          }
-        },
-        (error) => {
-          console.warn('[TrackingSettingsService] Firestore snapshot error (using local cache):', error.message);
-        }
-      );
-    } catch (e) {
-      console.warn('[TrackingSettingsService] Failed to bind Firestore snapshot listener:', e);
+      const snap = await getDoc(doc(db, 'settings', 'tracking'));
+      if (snap.exists()) {
+        const merged = this.mergeWithDefaults(snap.data() as Partial<TrackingSettings>);
+        this.currentSettings = merged;
+        this.saveToLocalStorage(merged);
+        this.notifyListeners();
+      } else {
+        this.saveToLocalStorage(this.currentSettings);
+      }
+    } catch (error: any) {
+      console.warn('[TrackingSettingsService] Firestore fetch notice (using local cache):', error?.message || error);
     }
   }
 

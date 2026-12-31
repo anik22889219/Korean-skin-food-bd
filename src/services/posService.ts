@@ -749,12 +749,7 @@ export const posService = {
     };
 
     try {
-      await setDoc(doc(db, 'pos_sessions', newSessionId), sanitizeForFirestore(newSession));
-      try {
-        localStorage.setItem(userSessionStorageKey, newSessionId);
-      } catch {}
-
-      // Dispatch idempotent administrative realtime notification for new POS session
+      // Batch POS session creation + administrative notification atomically (1 round-trip)
       const notifId = `pos-session-${newSessionId}`;
       const notificationPayload: PosSessionNotification = {
         id: notifId,
@@ -771,11 +766,14 @@ export const posService = {
         dismissedBy: []
       };
 
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'pos_sessions', newSessionId), sanitizeForFirestore(newSession));
+      batch.set(doc(db, 'admin_notifications', notifId), sanitizeForFirestore(notificationPayload));
+      await batch.commit();
+
       try {
-        await setDoc(doc(db, 'admin_notifications', notifId), sanitizeForFirestore(notificationPayload));
-      } catch (notifErr) {
-        console.warn('[posService] Non-blocking admin notification write note:', notifErr);
-      }
+        localStorage.setItem(userSessionStorageKey, newSessionId);
+      } catch {}
     } catch (err) {
       console.error('[posService] Error creating new user POS session:', err);
     }
@@ -813,7 +811,13 @@ export const posService = {
         callback(list);
       };
 
-      const unsubAdminNotifs = onSnapshot(collection(db, 'admin_notifications'), (snapshot) => {
+      // Bounded query: only load the 30 newest admin notifications instead of full collection
+      const adminNotifsQuery = query(
+        collection(db, 'admin_notifications'),
+        orderBy('createdAt', 'desc'),
+        limit(30)
+      );
+      const unsubAdminNotifs = onSnapshot(adminNotifsQuery, (snapshot) => {
         const notifs: PosSessionNotification[] = [];
         snapshot.forEach(docSnap => {
           const data = docSnap.data() as PosSessionNotification;
@@ -833,27 +837,31 @@ export const posService = {
         else console.warn('[posService] Realtime admin notifications notice:', err);
       });
 
-      const unsubPosSessions = onSnapshot(collection(db, 'pos_sessions'), (snapshot) => {
+      // Bounded query: only listen to active/open POS sessions (max 25) instead of all historical sessions
+      const activePosSessionsQuery = query(
+        collection(db, 'pos_sessions'),
+        where('status', 'in', ['active', 'open']),
+        limit(25)
+      );
+      const unsubPosSessions = onSnapshot(activePosSessionsQuery, (snapshot) => {
         const notifs: PosSessionNotification[] = [];
         snapshot.forEach(docSnap => {
           const data = docSnap.data() as PosSession;
-          if (data.status === 'active' || data.status === 'open' || !data.status) {
-            const notifId = `pos-session-${docSnap.id}`;
-            notifs.push({
-              id: notifId,
-              notificationId: notifId,
-              type: 'POS_SESSION_STARTED',
-              sessionId: docSnap.id,
-              userId: data.userId || '',
-              userName: data.userName || data.operatorName || 'Store Staff',
-              userRole: data.userRole || 'staff',
-              deviceType: data.deviceType || 'desktop',
-              createdAt: data.startedAt || data.created_at || new Date().toISOString(),
-              read: false,
-              readBy: [],
-              dismissedBy: []
-            });
-          }
+          const notifId = `pos-session-${docSnap.id}`;
+          notifs.push({
+            id: notifId,
+            notificationId: notifId,
+            type: 'POS_SESSION_STARTED',
+            sessionId: docSnap.id,
+            userId: data.userId || '',
+            userName: data.userName || data.operatorName || 'Store Staff',
+            userRole: data.userRole || 'staff',
+            deviceType: data.deviceType || 'desktop',
+            createdAt: data.startedAt || data.created_at || new Date().toISOString(),
+            read: false,
+            readBy: [],
+            dismissedBy: []
+          });
         });
         notifsFromPosSessions = notifs;
         emitCombined();
@@ -987,17 +995,23 @@ export const posService = {
   },
 
   /**
-   * Mark a POS session notification as read by an admin user
+   * Mark a POS session notification as viewed/read & dismissed for a specific admin user.
+   * Uses setDoc(..., { merge: true }) so synthetic pos_sessions notifications persist even if no doc existed yet.
    */
   async markNotificationRead(notificationId: string, adminUserId?: string): Promise<void> {
-    if (!notificationId) return;
+    if (!notificationId || !adminUserId) return;
     try {
       const notifRef = doc(db, 'admin_notifications', notificationId);
-      if (adminUserId) {
-        await updateDoc(notifRef, {
-          readBy: arrayUnion(adminUserId)
-        }).catch(() => {});
-      }
+      await setDoc(
+        notifRef,
+        {
+          id: notificationId,
+          notificationId,
+          readBy: arrayUnion(adminUserId),
+          dismissedBy: arrayUnion(adminUserId),
+        },
+        { merge: true }
+      ).catch(() => {});
     } catch (err) {
       console.warn('[posService] Error marking notification read:', err);
     }
@@ -1007,16 +1021,33 @@ export const posService = {
    * Mark a POS session notification as dismissed by an admin user
    */
   async markNotificationDismissed(notificationId: string, adminUserId?: string): Promise<void> {
-    if (!notificationId) return;
+    return this.markNotificationRead(notificationId, adminUserId);
+  },
+
+  /**
+   * Batch-mark multiple POS session notifications as viewed/dismissed for an admin user in one atomic commit.
+   */
+  async markNotificationsViewedBatch(notificationIds: string[], adminUserId?: string): Promise<void> {
+    if (!adminUserId || !notificationIds.length) return;
     try {
-      const notifRef = doc(db, 'admin_notifications', notificationId);
-      if (adminUserId) {
-        await updateDoc(notifRef, {
-          dismissedBy: arrayUnion(adminUserId)
-        }).catch(() => {});
+      const uniqueIds = Array.from(new Set(notificationIds.filter(Boolean))).slice(0, 50);
+      const batch = writeBatch(db);
+      for (const notificationId of uniqueIds) {
+        const notifRef = doc(db, 'admin_notifications', notificationId);
+        batch.set(
+          notifRef,
+          {
+            id: notificationId,
+            notificationId,
+            readBy: arrayUnion(adminUserId),
+            dismissedBy: arrayUnion(adminUserId),
+          },
+          { merge: true }
+        );
       }
+      await batch.commit();
     } catch (err) {
-      console.warn('[posService] Error marking notification dismissed:', err);
+      console.warn('[posService] Batch notification update notice:', err);
     }
   },
 

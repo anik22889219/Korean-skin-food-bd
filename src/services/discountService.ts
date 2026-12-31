@@ -9,6 +9,8 @@ import {
   onSnapshot, 
   query, 
   where, 
+  orderBy,
+  limit,
   writeBatch, 
   increment 
 } from 'firebase/firestore';
@@ -24,9 +26,13 @@ export const discountService = {
     onData: (coupons: Coupon[]) => void, 
     onError?: (err: Error) => void
   ): () => void {
-    const couponsRef = collection(db, 'coupons');
+    const couponsQuery = query(
+      collection(db, 'coupons'),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
     return onSnapshot(
-      couponsRef,
+      couponsQuery,
       (snapshot) => {
         const coupons: Coupon[] = [];
         snapshot.forEach((snap) => {
@@ -36,8 +42,6 @@ export const discountService = {
             id: snap.id,
           });
         });
-        // Sort newest first
-        coupons.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
         onData(coupons);
       },
       (error) => {
@@ -48,16 +52,18 @@ export const discountService = {
   },
 
   /**
-   * Fetch all coupons once.
+   * Fetch bounded recent coupons once.
    */
   async getCoupons(): Promise<Coupon[]> {
     try {
-      const snap = await getDocs(collection(db, 'coupons'));
+      const snap = await getDocs(
+        query(collection(db, 'coupons'), orderBy('createdAt', 'desc'), limit(100))
+      );
       const list: Coupon[] = [];
       snap.forEach((d) => {
         list.push({ ...(d.data() as Coupon), id: d.id });
       });
-      return list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      return list;
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, 'coupons');
       return [];

@@ -45,6 +45,9 @@ export const MediaLibraryModal: React.FC<MediaLibraryModalProps> = ({
       setUploadName('');
       setActiveTab('library');
       setUploadError(null);
+      cloudinaryService.fetchImages().then((loaded) => {
+        setImages(loaded);
+      }).catch(() => {});
     }
   }, [isOpen]);
 

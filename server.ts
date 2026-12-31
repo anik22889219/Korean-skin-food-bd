@@ -6,7 +6,7 @@ import crypto from "crypto";
 import https from "https";
 import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { getFirestore, collection, doc, getDoc, setDoc, updateDoc, getDocs, runTransaction, query, where, deleteDoc, orderBy } from "firebase/firestore";
+import { getFirestore, collection, doc, getDoc, setDoc, updateDoc, getDocs, runTransaction, query, where, deleteDoc, orderBy, limit as fsLimit } from "firebase/firestore";
 import { initializeSlackSDK, slackService } from "./src/services/slackService";
 import { normalizeFacebookUrl, areFacebookUrlsEqual, extractFacebookPostId } from "./src/utils/facebookUrl";
 import {
@@ -61,6 +61,9 @@ import catalogSeoRoutes, {
 import facebookDeletionRoutes from "./server/modules/facebook-deletion/routes";
 import { createYouTubeShortsRouter } from "./server/modules/youtube/routes";
 import storeMapRoutes from "./server/modules/store-map/routes";
+import logsRoutes from "./server/modules/logs/routes";
+import notificationsRoutes from "./server/modules/notifications/routes";
+import { writeLogToMongo, queryLogsFromMongo } from "./server/config/mongodb";
 
 dotenv.config();
 
@@ -86,6 +89,8 @@ app.use(steadfastCourierRoutes);
 app.use(catalogSeoRoutes);
 app.use(facebookDeletionRoutes);
 app.use(storeMapRoutes);
+app.use(logsRoutes);
+app.use(notificationsRoutes);
 app.use(
   createYouTubeShortsRouter({
     invalidateYouTubeHealthCache: () => invalidateYouTubeHealthCache(),
@@ -155,25 +160,30 @@ app.get("/api/notifications/fcm-config", (req, res) => {
   });
 });
 
-// Register FCM Web Push device token
-app.post("/api/notifications/register-token", async (req, res) => {
+// Register FCM Web Push device token (Caller-authenticated; binds userId strictly to verified UID)
+app.post("/api/notifications/register-token", verifyUserOrStaffAuth, async (req, res) => {
   try {
-    const { token, userId, userRole, vapidKey } = req.body;
-    if (!token) {
-      return res.status(400).json({ error: "Token is required" });
+    const { token, userRole, vapidKey } = req.body;
+    if (!token || typeof token !== "string" || token.trim().length < 10) {
+      return res.status(400).json({ error: "Valid token is required" });
     }
-    if (db) {
-      const sanitizedId = String(token).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
-      await setDoc(doc(db, "fcm_tokens", sanitizedId), {
-        token,
-        vapidKey: vapidKey || FCM_VAPID_KEY,
-        userId: userId || "anonymous",
-        userRole: userRole || "staff",
-        userAgent: req.headers["user-agent"] || "Unknown",
-        createdAt: new Date().toISOString(),
-        lastActiveAt: new Date().toISOString(),
-        enabled: true
-      }, { merge: true });
+    const callerUid = String((req as any).user?.uid || "").trim();
+    const idToken = getIdTokenFromRequest(req);
+    const sanitizedId = String(token).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
+    const tokenPayload = {
+      token: token.trim(),
+      vapidKey: vapidKey || FCM_VAPID_KEY,
+      userId: callerUid,
+      userRole: (req as any).user?.role || userRole || "customer",
+      userAgent: req.headers["user-agent"] || "Unknown",
+      createdAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+      enabled: true,
+    };
+    if (idToken) {
+      await setFirestoreDocWithToken("fcm_tokens", sanitizedId, tokenPayload, idToken, true);
+    } else if (db) {
+      await setDoc(doc(db, "fcm_tokens", sanitizedId), tokenPayload, { merge: true });
     }
     return res.json({ success: true, message: "Token registered successfully" });
   } catch (error: any) {
@@ -2130,6 +2140,8 @@ async function recordMetricAuditLogServer(audit: {
     timestamp: now,
   };
   try {
+    const savedToMongo = await writeLogToMongo("reel_metric_audits", payload);
+    if (savedToMongo) return;
     if (idToken) {
       await setFirestoreDocWithToken("reel_metric_audits", id, payload, idToken, false);
     } else if (db) {
@@ -2535,23 +2547,43 @@ app.post("/api/admin/recalculate-creator-points", verifyAdminAuth, async (req, r
   }
 });
 
-// GET Admin Audit Logs (Admin Only)
+// GET Admin Audit Logs (Admin Only — reads MongoDB first, falls back to bounded Firestore query)
 app.get("/api/admin/reel-metric-audits", verifyAdminAuth, async (req, res) => {
   try {
+    const limitParam = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+    const beforeCursor = typeof req.query.before === "string" ? req.query.before : undefined;
+
+    const mongoRes = await queryLogsFromMongo("reel_metric_audits", {
+      limit: limitParam,
+      before: beforeCursor,
+    });
+    if (mongoRes) {
+      return res.json({
+        success: true,
+        source: "mongodb",
+        count: mongoRes.items.length,
+        nextCursor: mongoRes.nextCursor,
+        audits: mongoRes.items,
+        logs: mongoRes.items,
+      });
+    }
+
     const idToken = (req as any).idToken || getIdTokenFromRequest(req);
     if (!idToken && !db) return res.status(503).json({ success: false, error: "Database not initialized" });
 
     let audits: any[] = [];
-    if (idToken) {
-      const docs = await getFirestoreCollectionWithToken("reel_metric_audits", idToken);
-      audits = docs.map((d) => ({ auditLogId: d.auditLogId || d.id, ...d }));
-    } else if (db) {
-      const snap = await getDocs(collection(db, "reel_metric_audits"));
+    if (db) {
+      const snap = await getDocs(
+        query(collection(db, "reel_metric_audits"), orderBy("timestamp", "desc"), fsLimit(limitParam))
+      );
       snap.forEach((d) => audits.push({ auditLogId: d.id, ...d.data() }));
+    } else if (idToken) {
+      const docs = await getFirestoreCollectionWithToken("reel_metric_audits", idToken);
+      audits = docs.map((d) => ({ auditLogId: d.auditLogId || d.id, ...d })).slice(0, limitParam);
     }
 
     audits.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-    return res.json({ success: true, count: audits.length, audits, logs: audits });
+    return res.json({ success: true, source: "firestore", count: audits.length, audits, logs: audits });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }
@@ -5065,7 +5097,10 @@ app.post("/api/functions/inventoryWatch", verifyAdminAuth, async (req, res) => {
       }
     };
 
-    await setDoc(doc(db, "ai_agent_runs", runId), logData);
+    const savedToMongo = await writeLogToMongo("ai_agent_runs", logData);
+    if (!savedToMongo && db) {
+      await setDoc(doc(db, "ai_agent_runs", runId), logData);
+    }
     res.json(logData);
   } catch (err: any) {
     console.error("inventoryWatch failed:", err);
@@ -5077,7 +5112,10 @@ app.post("/api/functions/inventoryWatch", verifyAdminAuth, async (req, res) => {
       summary: `Failed: ${err.message}`,
       output: { error: err.stack || err.message }
     };
-    await setDoc(doc(db, "ai_agent_runs", runId), failedLog);
+    const savedToMongo = await writeLogToMongo("ai_agent_runs", failedLog);
+    if (!savedToMongo && db) {
+      await setDoc(doc(db, "ai_agent_runs", runId), failedLog);
+    }
     res.status(500).json(failedLog);
   }
 });
@@ -5147,7 +5185,10 @@ app.post("/api/functions/generateProductContent", verifyAdminAuth, aiRateLimiter
         summary: `Generated high-quality offline SEO marketing assets for ${name}.`,
         output: { productId, productName: name, result }
       };
-      await setDoc(doc(db, "ai_agent_runs", runId), logData);
+      const savedToMongo = await writeLogToMongo("ai_agent_runs", logData);
+      if (!savedToMongo && db) {
+        await setDoc(doc(db, "ai_agent_runs", runId), logData);
+      }
       return res.json({ success: true, runId, result });
     }
 
@@ -5193,7 +5234,10 @@ Do not include any Markdown tags, backticks (\`\`\`json), or raw wrapper texts o
       output: { productId, productName: name, result }
     };
 
-    await setDoc(doc(db, "ai_agent_runs", runId), logData);
+    const savedToMongo = await writeLogToMongo("ai_agent_runs", logData);
+    if (!savedToMongo && db) {
+      await setDoc(doc(db, "ai_agent_runs", runId), logData);
+    }
     res.json({ success: true, runId, result });
   } catch (err: any) {
     console.log("[AI Product Marketer] Generated localized high-fidelity fallback:", err?.message || err);
@@ -5229,9 +5273,12 @@ Do not include any Markdown tags, backticks (\`\`\`json), or raw wrapper texts o
     };
 
     try {
-      await setDoc(doc(db, "ai_agent_runs", runId), logData);
+      const savedToMongo = await writeLogToMongo("ai_agent_runs", logData);
+      if (!savedToMongo && db) {
+        await setDoc(doc(db, "ai_agent_runs", runId), logData);
+      }
     } catch (dbErr) {
-      console.warn("Failed to log offline AI Product Marketer result to Firestore:", dbErr);
+      console.warn("Failed to log offline AI Product Marketer result:", dbErr);
     }
     res.json({ success: true, runId, result });
   }
@@ -5257,10 +5304,18 @@ app.post("/api/functions/pricingSuggestion", verifyAdminAuth, aiRateLimiter, asy
       allProducts.push({ id: doc.id, ...doc.data() });
     });
 
-    // 2. Query all orders in the last 30 days
+    // 2. Query only orders in the last 30 days (bounded instead of full collection scan)
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const ordersSnap = await getDocs(collection(db, "orders"));
+    const thirtyDaysAgoIso = thirtyDaysAgo.toISOString();
+    const ordersSnap = await getDocs(
+      query(
+        collection(db, "orders"),
+        where("createdAt", ">=", thirtyDaysAgoIso),
+        orderBy("createdAt", "desc"),
+        fsLimit(500)
+      )
+    );
 
     const soldProductIds = new Set<string>();
     ordersSnap.forEach(doc => {
@@ -5288,7 +5343,10 @@ app.post("/api/functions/pricingSuggestion", verifyAdminAuth, aiRateLimiter, asy
         summary: "Zero sales analysis completed. Excellent results: all products in catalog had active sales in last 30 days!",
         output: { unsoldProductsCount: 0, suggestions: [] }
       };
-      await setDoc(doc(db, "ai_agent_runs", runId), emptyResult);
+      const savedToMongo = await writeLogToMongo("ai_agent_runs", emptyResult);
+      if (!savedToMongo && db) {
+        await setDoc(doc(db, "ai_agent_runs", runId), emptyResult);
+      }
       return res.json(emptyResult);
     }
 
@@ -5326,7 +5384,10 @@ app.post("/api/functions/pricingSuggestion", verifyAdminAuth, aiRateLimiter, asy
         output: { unsoldProductsCount: zeroSalesProducts.length, suggestions }
       };
 
-      await setDoc(doc(db, "ai_agent_runs", runId), logData);
+      const savedToMongo = await writeLogToMongo("ai_agent_runs", logData);
+      if (!savedToMongo && db) {
+        await setDoc(doc(db, "ai_agent_runs", runId), logData);
+      }
       return res.json(logData);
     }
 
@@ -5369,7 +5430,10 @@ Do not write backticks (\`\`\`json) or standard conversational padding around th
       }
     };
 
-    await setDoc(doc(db, "ai_agent_runs", runId), logData);
+    const savedToMongo = await writeLogToMongo("ai_agent_runs", logData);
+    if (!savedToMongo && db) {
+      await setDoc(doc(db, "ai_agent_runs", runId), logData);
+    }
     res.json(logData);
   } catch (err: any) {
     console.log("[Pricing Optimizer] Generated offline optimizer fallback:", err?.message || err);
@@ -5399,9 +5463,12 @@ Do not write backticks (\`\`\`json) or standard conversational padding around th
     };
 
     try {
-      await setDoc(doc(db, "ai_agent_runs", runId), logData);
+      const savedToMongo = await writeLogToMongo("ai_agent_runs", logData);
+      if (!savedToMongo && db) {
+        await setDoc(doc(db, "ai_agent_runs", runId), logData);
+      }
     } catch (dbErr) {
-      console.warn("Failed to log offline Pricing Optimizer result to Firestore:", dbErr);
+      console.warn("Failed to log offline Pricing Optimizer result:", dbErr);
     }
     res.json(logData);
   }

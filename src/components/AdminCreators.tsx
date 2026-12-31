@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../services/firebase';
-import { collection, onSnapshot, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, onSnapshot, doc, updateDoc, serverTimestamp, query, orderBy, limit } from 'firebase/firestore';
 import { CreatorProfile, CreatorStatus, CreatorReel, CreatorReelStatus, CreatorPointSettings, ReelMetricAuditLog, YouTubeShortItem, YouTubeShortsDisplaySettings } from '../types';
 import { useProducts } from '../hooks/queries/products';
 import { subscribeToAllReelsForAdmin, updateReelStatusByAdmin, deleteCreatorReel } from '../services/creatorReelService';
@@ -321,9 +321,13 @@ export const AdminCreators: React.FC = () => {
     }
 
     setLoadingCreators(true);
-    const creatorsRef = collection(db, 'creators');
+    const creatorsQuery = query(
+      collection(db, 'creators'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
 
-    const unsubscribe = onSnapshot(creatorsRef, (snapshot) => {
+    const unsubscribe = onSnapshot(creatorsQuery, (snapshot) => {
       const creatorList: CreatorProfile[] = [];
       snapshot.forEach((docSnap) => {
         creatorList.push(docSnap.data() as CreatorProfile);

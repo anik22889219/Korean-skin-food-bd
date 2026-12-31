@@ -1,6 +1,17 @@
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { authFetch } from './apiClient';
-import { collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  setDoc,
+  startAfter,
+  QueryDocumentSnapshot,
+} from 'firebase/firestore';
 
 export interface CloudinaryImage {
   id: string;
@@ -93,31 +104,14 @@ const DEFAULT_SEEDED_IMAGES: CloudinaryImage[] = [
   }
 ];
 
-let cloudinaryImagesCache: CloudinaryImage[] = [];
+const CLOUDINARY_CACHE_TTL_MS = 5 * 60 * 1000;
+const CLOUDINARY_PAGE_SIZE = 60;
 
-// Real-time snapshot of the Cloudinary Media Library from Firestore
-onSnapshot(collection(db, 'cloudinary_images'), (snapshot) => {
-  const images: CloudinaryImage[] = [];
-  snapshot.forEach((docSnap) => {
-    images.push(docSnap.data() as CloudinaryImage);
-  });
-  
-  if (images.length === 0) {
-    // If empty, seed Firestore with the default K-Beauty images
-    DEFAULT_SEEDED_IMAGES.forEach((img) => {
-      setDoc(doc(db, 'cloudinary_images', img.id), img).catch(console.error);
-    });
-    cloudinaryImagesCache = [...DEFAULT_SEEDED_IMAGES];
-  } else {
-    // Sort cached images newest first
-    cloudinaryImagesCache = images.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }
-}, (err) => {
-  console.warn('[Firebase] cloudinary_images snapshot warning:', err);
-  if (err?.code === 'permission-denied' || err?.message?.includes('permission')) {
-    handleFirestoreError(err, OperationType.GET, 'cloudinary_images', false);
-  }
-});
+let cloudinaryImagesCache: CloudinaryImage[] = [];
+let lastCloudinaryFetchAt = 0;
+let cloudinaryLastDoc: QueryDocumentSnapshot | null = null;
+let cloudinaryHasMore = false;
+let cloudinaryInFlight: Promise<CloudinaryImage[]> | null = null;
 
 /**
  * Real direct upload of video or image file to Cloudinary with progress monitoring
@@ -255,6 +249,83 @@ export const cloudinaryService = {
   getImages(): CloudinaryImage[] {
     // If cache is empty and first-time rendering, use default seeded images
     return cloudinaryImagesCache.length > 0 ? cloudinaryImagesCache : DEFAULT_SEEDED_IMAGES;
+  },
+
+  hasMoreImages(): boolean {
+    return cloudinaryHasMore;
+  },
+
+  /**
+   * Lazily fetches the latest media library assets (bounded to 60 docs, 5-min cache).
+   */
+  async fetchImages(forceRefresh = false, pageSize = CLOUDINARY_PAGE_SIZE): Promise<CloudinaryImage[]> {
+    const now = Date.now();
+    if (!forceRefresh && cloudinaryImagesCache.length > 0 && now - lastCloudinaryFetchAt < CLOUDINARY_CACHE_TTL_MS) {
+      return cloudinaryImagesCache;
+    }
+
+    if (cloudinaryInFlight && !forceRefresh) {
+      return cloudinaryInFlight;
+    }
+
+    cloudinaryInFlight = (async () => {
+      try {
+        const boundedLimit = Math.min(Math.max(1, pageSize), 100);
+        const q = query(
+          collection(db, 'cloudinary_images'),
+          orderBy('createdAt', 'desc'),
+          limit(boundedLimit + 1)
+        );
+        const snap = await getDocs(q);
+        const hasMore = snap.docs.length > boundedLimit;
+        const pageDocs = hasMore ? snap.docs.slice(0, boundedLimit) : snap.docs;
+        const images = pageDocs.map((d) => ({ id: d.id, ...(d.data() as CloudinaryImage) }));
+        cloudinaryLastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+        cloudinaryHasMore = hasMore;
+        cloudinaryImagesCache = images.length > 0 ? images : [...DEFAULT_SEEDED_IMAGES];
+        lastCloudinaryFetchAt = Date.now();
+        return cloudinaryImagesCache;
+      } catch (err: any) {
+        console.warn('[Firebase] cloudinary_images lazy fetch warning:', err?.message || err);
+        return cloudinaryImagesCache.length > 0 ? cloudinaryImagesCache : DEFAULT_SEEDED_IMAGES;
+      } finally {
+        cloudinaryInFlight = null;
+      }
+    })();
+
+    return cloudinaryInFlight;
+  },
+
+  /**
+   * Loads the next cursor page of Cloudinary media assets.
+   */
+  async fetchMoreImages(pageSize = CLOUDINARY_PAGE_SIZE): Promise<{ items: CloudinaryImage[]; hasMore: boolean }> {
+    if (!cloudinaryLastDoc || !cloudinaryHasMore) {
+      return { items: cloudinaryImagesCache, hasMore: false };
+    }
+    try {
+      const boundedLimit = Math.min(Math.max(1, pageSize), 100);
+      const q = query(
+        collection(db, 'cloudinary_images'),
+        orderBy('createdAt', 'desc'),
+        startAfter(cloudinaryLastDoc),
+        limit(boundedLimit + 1)
+      );
+      const snap = await getDocs(q);
+      const hasMore = snap.docs.length > boundedLimit;
+      const pageDocs = hasMore ? snap.docs.slice(0, boundedLimit) : snap.docs;
+      const nextImages = pageDocs.map((d) => ({ id: d.id, ...(d.data() as CloudinaryImage) }));
+      cloudinaryLastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : cloudinaryLastDoc;
+      cloudinaryHasMore = hasMore;
+
+      const existingIds = new Set(cloudinaryImagesCache.map((img) => img.id));
+      const appended = nextImages.filter((img) => !existingIds.has(img.id));
+      cloudinaryImagesCache = [...cloudinaryImagesCache, ...appended];
+      return { items: cloudinaryImagesCache, hasMore };
+    } catch (err: any) {
+      console.warn('[Firebase] cloudinary_images pagination warning:', err?.message || err);
+      return { items: cloudinaryImagesCache, hasMore: false };
+    }
   },
 
   async uploadImage(name: string, url: string, type: 'image' | 'video' = 'image'): Promise<CloudinaryImage> {

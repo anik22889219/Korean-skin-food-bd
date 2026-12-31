@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../services/firebase';
-import { collection, query, orderBy, onSnapshot, doc, updateDoc, where } from 'firebase/firestore';
+import { collection, query, orderBy, limit, onSnapshot, doc, updateDoc, where } from 'firebase/firestore';
 import { Order, Product, ProductReview, UserRole } from '../types';
 import { posService } from '../services/posService';
 import { productService } from '../services/productService';
@@ -307,7 +307,12 @@ export const Profile: React.FC = () => {
       .catch(() => setSupportTickets([]))
       .finally(() => setTicketsLoading(false));
 
-    const revQ = query(collection(db, 'product_reviews'), where('userId', '==', user.uid));
+    const revQ = query(
+      collection(db, 'product_reviews'),
+      where('userId', '==', user.uid),
+      orderBy('createdAt', 'desc'),
+      limit(30)
+    );
     const unsubRevs = onSnapshot(
       revQ,
       (snap) => {
@@ -333,9 +338,13 @@ export const Profile: React.FC = () => {
     }
 
     const ordersRef = collection(db, 'orders');
-    const q = isAdmin 
-      ? query(ordersRef, orderBy('createdAt', 'desc'))
-      : query(ordersRef, where('customer_uid', '==', user.uid));
+    // Always scope Profile order history strictly to the current user (prevents admin full-store scan)
+    const q = query(
+      ordersRef,
+      where('customer_uid', '==', user.uid),
+      orderBy('createdAt', 'desc'),
+      limit(30)
+    );
 
     const userEmailLower = user.email?.toLowerCase().trim();
     const userUid = user.uid;

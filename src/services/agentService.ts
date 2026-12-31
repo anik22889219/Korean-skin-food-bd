@@ -127,12 +127,26 @@ export const agentService = {
    * Fetches the real audit list of runs from Firestore
    */
   async getRecentRuns(limitCount: number = 15): Promise<AiAgentRun[]> {
+    const safeLimit = Math.min(Math.max(limitCount, 1), 100);
+    // 1. Prefer MongoDB log API (zero Firestore reads)
+    try {
+      const res = await authFetch(`/api/logs/ai_agent_runs?limit=${safeLimit}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.success && data.source === 'mongodb' && Array.isArray(data.items)) {
+          return data.items as AiAgentRun[];
+        }
+      }
+    } catch {
+      // Fallback to Firestore if backend/MongoDB unavailable
+    }
+
     const path = 'ai_agent_runs';
     try {
       const q = query(
         collection(db, path),
         orderBy('timestamp', 'desc'),
-        limit(limitCount)
+        limit(safeLimit)
       );
       const snapshot = await getDocs(q);
       const runs: AiAgentRun[] = [];

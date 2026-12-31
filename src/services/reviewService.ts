@@ -1,4 +1,4 @@
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { db } from './firebase';
 import { ProductReview } from '../types';
 import { cloudinaryService } from './cloudinaryService';
@@ -56,11 +56,13 @@ export const reviewService = {
       callback(merged);
     };
 
-    // Approved reviews query (safe against hardened Firestore security rules)
+    // Approved reviews query (bounded and matched by composite index)
     const approvedQuery = query(
       collection(db, 'product_reviews'),
       where('productId', '==', productId),
-      where('status', '==', 'approved')
+      where('status', '==', 'approved'),
+      orderBy('createdAt', 'desc'),
+      limit(30)
     );
 
     const unsubApproved = onSnapshot(
@@ -84,7 +86,9 @@ export const reviewService = {
       const ownQuery = query(
         collection(db, 'product_reviews'),
         where('productId', '==', productId),
-        where('userId', '==', currentUserId)
+        where('userId', '==', currentUserId),
+        orderBy('createdAt', 'desc'),
+        limit(30)
       );
       unsubOwn = onSnapshot(
         ownQuery,

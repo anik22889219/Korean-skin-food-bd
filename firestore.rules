@@ -8,111 +8,202 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // SECURITY AUTHENTICATION HELPERS
+    // SECURITY AUTHENTICATION & STATIC HELPERS
     // ==========================================
 
     function isSignedIn() {
       return request.auth != null;
     }
 
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 2 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-:.]+$');
+    }
+
     function isEmailVerified() {
-      return isSignedIn() && request.auth.token != null && request.auth.token.email_verified == true;
+      return isSignedIn() &&
+        request.auth.token != null &&
+        request.auth.token.email_verified == true;
     }
 
     function isSuperAdminEmail() {
-      return isEmailVerified() && request.auth.token.email in ['koreanskinfood.bd@gmail.com', 'admin@koreanskinfood.bd'];
+      return isEmailVerified() &&
+        request.auth.token.email in ['koreanskinfood.bd@gmail.com', 'admin@koreanskinfood.bd'];
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentUserRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
     }
 
     function isSuperAdmin() {
       return isSignedIn() && (
         isSuperAdminEmail() ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super_admin')
+        (userDocExists() && currentUserRole() == 'super_admin')
       );
     }
 
-    // Helper to check if user has a verified staff role (super_admin, admin, inventory_manager, hr, customer_support)
+    // Verified staff role (super_admin, admin, inventory_manager, hr, customer_support)
     function isStaff() {
       return isSignedIn() && (
         isSuperAdminEmail() ||
         (isEmailVerified() && request.auth.token.email in ['inventory@koreanskinfood.bd']) ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in [
-           'admin', 'inventory_manager', 'super_admin', 'hr', 'customer_support'
-         ])
+        (userDocExists() && currentUserRole() in [
+          'admin', 'inventory_manager', 'super_admin', 'hr', 'customer_support'
+        ])
       );
     }
 
-    // Helper to check if user is admin or super_admin
+    // Admin or Super Admin
     function isAdminOrSuperAdmin() {
       return isSignedIn() && (
         isSuperAdminEmail() ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'super_admin'])
+        (userDocExists() && currentUserRole() in ['admin', 'super_admin'])
       );
     }
 
-    // Helper to check if user is inventory_manager or admin/super_admin
-    function isInventoryManagerOrAdmin() {
-      return isStaff() && (
-        isAdminOrSuperAdmin() ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'inventory_manager')
-      );
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalTimestampOrString(data, key) {
+      return !(key in data) || data[key] == null || data[key] is timestamp || (data[key] is string && data[key].size() <= 64);
     }
 
     // ==========================================
     // CORE USER PROFILES & PII PROTECTION
     // ==========================================
 
-    match /users/{userId} {
-      // PII Isolation: Only staff or the account owner can read user profiles
-      allow read: if isStaff() || (isSignedIn() && request.auth.uid == userId);
-
-      // Create: Super Admin full create, non-super-admin staff without wholesaleAccess grant, or self-registration
-      allow create: if isSuperAdmin() || (
-        isStaff() &&
-        (!('wholesaleAccess' in request.resource.data) || request.resource.data.wholesaleAccess == false)
-      ) || (
-        isSignedIn() && 
-        request.auth.uid == userId && 
-        (!('role' in request.resource.data) || request.resource.data.role in ['customer', 'creator']) &&
-        (!('wholesaleAccess' in request.resource.data) || request.resource.data.wholesaleAccess == false) &&
-        (!('wholesaleStatus' in request.resource.data) || request.resource.data.wholesaleStatus == 'pending') &&
-        (!('creditLimit' in request.resource.data) || request.resource.data.creditLimit == 0) &&
-        (!('currentDue' in request.resource.data) || request.resource.data.currentDue == 0) &&
-        (!('loyaltyPoints' in request.resource.data) || request.resource.data.loyaltyPoints == 0) &&
-        (!('permissions' in request.resource.data) || request.resource.data.permissions.size() == 0)
-      );
-
-      // Update: Super Admin full control; non-super-admin staff cannot modify wholesaleAccess;
-      // users cannot escalate privileges or modify financials/loyaltyPoints (may only set wholesaleStatus to 'pending' on application)
-      allow update: if isSuperAdmin() || (
-        isStaff() &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['wholesaleAccess'])
-      ) || (
-        isSignedIn() && 
-        request.auth.uid == userId && 
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'uid', 'role', 'wholesaleAccess', 'creditLimit', 'currentDue', 'loyaltyPoints', 'permissions', 'status'
+    function isValidUserSelfCreate(data, userId) {
+      return data.keys().hasOnly([
+          'id', 'uid', 'name', 'email', 'phone', 'photoURL', 'address',
+          'businessName', 'storeName', 'pageName', 'businessType', 'location',
+          'businessAddress', 'facebookPageUrl', 'instagramUrl', 'whatsappNumber',
+          'websiteUrl', 'tradeLicenseNumber', 'role', 'wholesaleAccess',
+          'wholesaleStatus', 'creditLimit', 'currentDue', 'loyaltyPoints',
+          'permissions', 'status', 'department', 'creatorId', 'createdAt', 'updatedAt'
         ]) &&
-        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['wholesaleStatus']) ||
-         request.resource.data.wholesaleStatus == 'pending')
+        (!('uid' in data) || data.uid == userId) &&
+        (!('id' in data) || data.id == userId) &&
+        isOptionalString(data, 'name', 120) &&
+        isOptionalString(data, 'email', 200) &&
+        isOptionalString(data, 'phone', 40) &&
+        isOptionalString(data, 'photoURL', 1500) &&
+        isOptionalString(data, 'address', 500) &&
+        (!('role' in data) || data.role in ['customer', 'creator']) &&
+        (!('wholesaleAccess' in data) || data.wholesaleAccess == false) &&
+        (!('wholesaleStatus' in data) || data.wholesaleStatus == 'pending') &&
+        (!('creditLimit' in data) || data.creditLimit == 0) &&
+        (!('currentDue' in data) || data.currentDue == 0) &&
+        (!('loyaltyPoints' in data) || data.loyaltyPoints == 0) &&
+        (!('permissions' in data) || (data.permissions is list && data.permissions.size() == 0)) &&
+        (!('status' in data) || data.status == 'active') &&
+        (!('creatorId' in data) || data.creatorId == userId) &&
+        isOptionalTimestampOrString(data, 'createdAt') &&
+        isOptionalTimestampOrString(data, 'updatedAt');
+    }
+
+    function isValidUserSelfUpdate(newData, oldData, userId) {
+      let changed = newData.diff(oldData).affectedKeys();
+      return changed.hasOnly([
+          'name', 'email', 'phone', 'photoURL', 'address',
+          'businessName', 'storeName', 'pageName', 'businessType', 'location',
+          'businessAddress', 'facebookPageUrl', 'instagramUrl', 'whatsappNumber',
+          'websiteUrl', 'tradeLicenseNumber', 'wholesaleStatus', 'role',
+          'creatorId', 'updatedAt'
+        ]) &&
+        isOptionalString(newData, 'name', 120) &&
+        isOptionalString(newData, 'email', 200) &&
+        isOptionalString(newData, 'phone', 40) &&
+        isOptionalString(newData, 'photoURL', 1500) &&
+        isOptionalString(newData, 'address', 500) &&
+        (!changed.hasAny(['wholesaleStatus']) || newData.wholesaleStatus == 'pending') &&
+        (!changed.hasAny(['role']) || (oldData.role == 'customer' && newData.role == 'creator')) &&
+        (!changed.hasAny(['creatorId']) || newData.creatorId == userId) &&
+        isOptionalTimestampOrString(newData, 'updatedAt');
+    }
+
+    function isValidNotificationState(data, userId) {
+      return data.keys().hasAll(['userId', 'viewedIds', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'viewedIds', 'updatedAt']) &&
+        data.userId is string && data.userId == userId &&
+        data.viewedIds is list && data.viewedIds.size() <= 300 &&
+        (data.viewedIds.size() == 0 || (data.viewedIds[0] is string && data.viewedIds[0].size() <= 160)) &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    match /users/{userId} {
+      // Owner may only GET their own profile; only Staff may LIST users
+      allow get: if isOwner(userId) || isStaff();
+      allow list: if isStaff();
+
+      allow create: if isValidId(userId) && (
+        (isOwner(userId) && isValidUserSelfCreate(request.resource.data, userId)) ||
+        isSuperAdmin() ||
+        (isStaff() && (!('wholesaleAccess' in request.resource.data) || request.resource.data.wholesaleAccess == false))
       );
 
-      allow delete: if isStaff();
+      allow update: if isValidId(userId) && (
+        (isOwner(userId) && isValidUserSelfUpdate(request.resource.data, resource.data, userId)) ||
+        isSuperAdmin() ||
+        (isStaff() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['wholesaleAccess']))
+      );
+
+      allow delete: if isSuperAdmin();
 
       match /wishlist/{itemId} {
-        allow read, write: if isStaff() || (isSignedIn() && request.auth.uid == userId);
+        allow get, list: if isOwner(userId) || isStaff();
+        allow create, update: if (isOwner(userId) || isStaff()) &&
+          isValidId(itemId) &&
+          request.resource.data.keys().hasOnly(['productId', 'addedAt']) &&
+          request.resource.data.productId is string && request.resource.data.productId.size() <= 160 &&
+          isOptionalTimestampOrString(request.resource.data, 'addedAt');
+        allow delete: if isOwner(userId) || isStaff();
       }
+
       match /addresses/{addressId} {
-        allow read, write: if isStaff() || (isSignedIn() && request.auth.uid == userId);
+        allow get, list: if isOwner(userId) || isStaff();
+        allow create, update: if (isOwner(userId) || isStaff()) &&
+          isValidId(addressId) &&
+          request.resource.data.keys().hasOnly(['id', 'label', 'recipientName', 'phone', 'address', 'area', 'isDefault', 'updatedAt']) &&
+          isOptionalString(request.resource.data, 'recipientName', 120) &&
+          isOptionalString(request.resource.data, 'phone', 40) &&
+          isOptionalString(request.resource.data, 'address', 500);
+        allow delete: if isOwner(userId) || isStaff();
       }
+
       match /skin_profile/{docId} {
-        allow read, write: if isStaff() || (isSignedIn() && request.auth.uid == userId);
+        allow get, list: if isOwner(userId) || isStaff();
+        allow create, update: if (isOwner(userId) || isStaff()) &&
+          isValidId(docId) &&
+          request.resource.data.keys().hasOnly(['skinType', 'concerns', 'sensitivity', 'updatedAt', 'budget', 'climate', 'goals', 'ageRange', 'routineComplexity']) &&
+          isOptionalString(request.resource.data, 'skinType', 80) &&
+          (!('concerns' in request.resource.data) || (request.resource.data.concerns is list && request.resource.data.concerns.size() <= 20));
+        allow delete: if isOwner(userId) || isStaff();
       }
+
       match /routines/{routineId} {
-        allow read, write: if isStaff() || (isSignedIn() && request.auth.uid == userId);
+        allow get, list: if isOwner(userId) || isStaff();
+        allow create, update: if (isOwner(userId) || isStaff()) &&
+          isValidId(routineId) &&
+          request.resource.data.keys().hasOnly(['id', 'name', 'timeOfDay', 'steps', 'updatedAt', 'createdAt', 'notes']) &&
+          isOptionalString(request.resource.data, 'name', 160) &&
+          (!('steps' in request.resource.data) || (request.resource.data.steps is list && request.resource.data.steps.size() <= 30));
+        allow delete: if isOwner(userId) || isStaff();
+      }
+
+      // Per-user viewed/dismissed notification state (strictly owner-only)
+      match /notification_state/{docId} {
+        allow get: if isOwner(userId) && docId == 'inbox';
+        allow list: if false;
+        allow create, update: if isOwner(userId) && docId == 'inbox' && isValidNotificationState(request.resource.data, userId);
+        allow delete: if isOwner(userId) && docId == 'inbox';
       }
     }
 
@@ -120,90 +211,173 @@ service cloud.firestore {
     // CREATOR NETWORK & AFFILIATES
     // ==========================================
 
-    // public_creators - Public Read, Staff Write, Creator self-write with protected sensitive fields
+    function isValidPublicCreatorCreate(data, creatorId) {
+      return data.keys().hasAll(['creatorId', 'username', 'displayName', 'status']) &&
+        data.keys().hasOnly([
+          'creatorId', 'userId', 'username', 'displayName', 'profileImage', 'bio',
+          'level', 'levelName', 'totalPoints', 'totalViews', 'totalLikes',
+          'totalComments', 'totalReels', 'status', 'updatedAt'
+        ]) &&
+        data.creatorId == creatorId &&
+        (!('userId' in data) || data.userId == request.auth.uid) &&
+        data.username is string && data.username.size() <= 80 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        isOptionalString(data, 'profileImage', 1500) &&
+        isOptionalString(data, 'bio', 1000) &&
+        data.status == 'pending' &&
+        (!('level' in data) || data.level == 1) &&
+        (!('totalPoints' in data) || data.totalPoints == 0) &&
+        (!('totalViews' in data) || data.totalViews == 0) &&
+        (!('totalLikes' in data) || data.totalLikes == 0) &&
+        (!('totalComments' in data) || data.totalComments == 0) &&
+        (!('totalReels' in data) || data.totalReels == 0) &&
+        isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidPublicCreatorSelfUpdate(newData, oldData) {
+      let changed = newData.diff(oldData).affectedKeys();
+      return changed.hasOnly(['username', 'displayName', 'profileImage', 'bio', 'updatedAt']) &&
+        isOptionalString(newData, 'username', 80) &&
+        isOptionalString(newData, 'displayName', 120) &&
+        isOptionalString(newData, 'profileImage', 1500) &&
+        isOptionalString(newData, 'bio', 1000) &&
+        isOptionalString(newData, 'updatedAt', 64);
+    }
+
+    // public_creators - Public Read, Staff Write, strict Creator self-write on editable fields
     match /public_creators/{creatorId} {
-      allow read: if true;
-      allow create: if isStaff() || (
-        isSignedIn() && (request.auth.uid == creatorId || request.auth.uid == request.resource.data.creatorId)
+      allow get, list: if true;
+      allow create: if isValidId(creatorId) && (
+        (isOwner(creatorId) && isValidPublicCreatorCreate(request.resource.data, creatorId)) ||
+        isStaff()
       );
-      allow update: if isStaff() || (
-        isSignedIn() && 
-        (resource != null && (resource.data.userId == request.auth.uid || request.auth.uid == creatorId)) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'role', 'status', 'totalPoints', 'level', 'levelProgress', 'totalViews', 'totalLikes', 'totalComments', 'totalReels'
-        ])
+      allow update: if isValidId(creatorId) && (
+        (
+          isSignedIn() &&
+          (request.auth.uid == creatorId || ('userId' in resource.data && resource.data.userId == request.auth.uid)) &&
+          isValidPublicCreatorSelfUpdate(request.resource.data, resource.data)
+        ) ||
+        isStaff()
       );
       allow delete: if isStaff();
     }
 
     // creators - Internal application and management
     match /creators/{creatorId} {
-      allow read: if isStaff() || (
-        isSignedIn() && (
-          request.auth.uid == creatorId ||
-          (resource != null && resource.data.userId == request.auth.uid)
-        )
+      allow get: if isOwner(creatorId) ||
+        (isSignedIn() && resource != null && resource.data.userId == request.auth.uid) ||
+        isStaff();
+      allow list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isStaff();
+
+      allow create: if isValidId(creatorId) && (
+        (
+          isSignedIn() &&
+          request.resource.data.userId == request.auth.uid &&
+          request.resource.data.creatorId == creatorId &&
+          request.resource.data.status == 'pending' &&
+          request.resource.data.role == 'creator' &&
+          request.resource.data.totalPoints == 0 &&
+          request.resource.data.totalReels == 0 &&
+          request.resource.data.totalViews == 0 &&
+          request.resource.data.totalLikes == 0 &&
+          request.resource.data.totalComments == 0 &&
+          request.resource.data.level == 1 &&
+          request.resource.data.levelProgress == 0 &&
+          isOptionalString(request.resource.data, 'displayName', 120) &&
+          isOptionalString(request.resource.data, 'username', 80) &&
+          isOptionalString(request.resource.data, 'bio', 1000)
+        ) ||
+        isStaff()
       );
-      allow create: if isStaff() || (
-        isSignedIn() &&
-        request.resource.data.userId == request.auth.uid &&
-        request.resource.data.status == 'pending' &&
-        request.resource.data.role == 'creator' &&
-        request.resource.data.totalPoints == 0 &&
-        request.resource.data.totalReels == 0 &&
-        request.resource.data.totalViews == 0 &&
-        request.resource.data.totalLikes == 0 &&
-        request.resource.data.totalComments == 0 &&
-        request.resource.data.level == 1 &&
-        request.resource.data.levelProgress == 0
+
+      allow update: if isValidId(creatorId) && (
+        (
+          isSignedIn() &&
+          resource.data.userId == request.auth.uid &&
+          resource.data.status != 'suspended' &&
+          request.resource.data.status == resource.data.status &&
+          request.resource.data.role == resource.data.role &&
+          request.resource.data.level == resource.data.level &&
+          request.resource.data.levelName == resource.data.levelName &&
+          request.resource.data.levelProgress == resource.data.levelProgress &&
+          request.resource.data.totalPoints == resource.data.totalPoints &&
+          request.resource.data.totalViews == resource.data.totalViews &&
+          request.resource.data.totalLikes == resource.data.totalLikes &&
+          request.resource.data.totalComments == resource.data.totalComments &&
+          request.resource.data.totalReels == resource.data.totalReels &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'displayName', 'username', 'profileImage', 'bio', 'phone',
+            'facebookUrl', 'instagramUrl', 'niche', 'shippingAddress', 'socialLinks', 'updatedAt'
+          ]) &&
+          isOptionalString(request.resource.data, 'displayName', 120) &&
+          isOptionalString(request.resource.data, 'username', 80) &&
+          isOptionalString(request.resource.data, 'bio', 1000)
+        ) ||
+        isStaff()
       );
-      allow update: if isStaff() || (
-        isSignedIn() &&
-        resource.data.userId == request.auth.uid &&
-        resource.data.status != 'suspended' &&
-        request.resource.data.status == resource.data.status &&
-        request.resource.data.role == resource.data.role &&
-        request.resource.data.level == resource.data.level &&
-        request.resource.data.levelName == resource.data.levelName &&
-        request.resource.data.levelProgress == resource.data.levelProgress &&
-        request.resource.data.totalPoints == resource.data.totalPoints &&
-        request.resource.data.totalViews == resource.data.totalViews &&
-        request.resource.data.totalLikes == resource.data.totalLikes &&
-        request.resource.data.totalComments == resource.data.totalComments &&
-        request.resource.data.totalReels == resource.data.totalReels &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'displayName', 'username', 'profileImage', 'bio', 'phone', 'facebookUrl', 'instagramUrl', 'niche', 'shippingAddress', 'socialLinks', 'updatedAt'
-        ])
-      );
+
       allow delete: if isStaff();
+    }
+
+    function isValidCreatorReelCreate(data, reelId) {
+      return data.creatorReelId == reelId &&
+        data.creatorUserId == request.auth.uid &&
+        (!('status' in data) || data.status in ['pending', 'processing']) &&
+        (!('earnedPoints' in data) || data.earnedPoints == 0) &&
+        isOptionalString(data, 'caption', 500) &&
+        isOptionalString(data, 'description', 3000) &&
+        isOptionalString(data, 'videoUrl', 1500) &&
+        isOptionalString(data, 'thumbnailUrl', 1500) &&
+        (!('productIds' in data) || (data.productIds is list && data.productIds.size() <= 20)) &&
+        (!('productNames' in data) || (data.productNames is list && data.productNames.size() <= 20));
+    }
+
+    function isValidCreatorReelSelfUpdate(newData, oldData) {
+      let changed = newData.diff(oldData).affectedKeys();
+      return changed.hasOnly([
+          'caption', 'description', 'thumbnailUrl', 'productIds',
+          'productNames', 'facebookPostUrl', 'normalizedFacebookUrl',
+          'facebookPostId', 'updatedAt'
+        ]) &&
+        newData.creatorUserId == oldData.creatorUserId &&
+        isOptionalString(newData, 'caption', 500) &&
+        isOptionalString(newData, 'description', 3000) &&
+        isOptionalString(newData, 'thumbnailUrl', 1500) &&
+        (!('productIds' in newData) || (newData.productIds is list && newData.productIds.size() <= 20));
     }
 
     // creator_reels - Creator video posts and performance
     match /creator_reels/{reelId} {
-      allow read: if isStaff() || (
-        resource != null && (
+      allow get: if (resource != null && (
           resource.data.status in ['approved', 'published'] ||
           (isSignedIn() && (resource.data.creatorUserId == request.auth.uid || resource.data.userId == request.auth.uid))
-        )
+        )) ||
+        isStaff();
+
+      allow list: if resource.data.status in ['approved', 'published'] ||
+        (isSignedIn() && (resource.data.creatorUserId == request.auth.uid || resource.data.userId == request.auth.uid)) ||
+        isStaff();
+
+      allow create: if isValidId(reelId) && (
+        (isSignedIn() && isValidCreatorReelCreate(request.resource.data, reelId)) ||
+        isStaff()
       );
-      allow create: if isStaff() || (
-        isSignedIn() && 
-        (request.resource.data.creatorUserId == request.auth.uid || request.resource.data.userId == request.auth.uid) &&
-        (!('status' in request.resource.data) || request.resource.data.status in ['pending', 'processing']) &&
-        (!('earnedPoints' in request.resource.data) || request.resource.data.earnedPoints == 0)
+
+      allow update: if isValidId(reelId) && (
+        (
+          isSignedIn() &&
+          (resource.data.creatorUserId == request.auth.uid || resource.data.userId == request.auth.uid) &&
+          isValidCreatorReelSelfUpdate(request.resource.data, resource.data)
+        ) ||
+        isStaff()
       );
-      allow update: if isStaff() || (
-        isSignedIn() && 
-        (resource.data.creatorUserId == request.auth.uid || resource.data.userId == request.auth.uid) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'status', 'earnedPoints', 'verifiedMetrics', 'rejectionReason', 'reviewedBy', 'reviewedAt'
-        ])
-      );
-      allow delete: if isStaff() || (
-        isSignedIn() &&
-        (resource.data.creatorUserId == request.auth.uid || resource.data.userId == request.auth.uid) &&
-        resource.data.status in ['pending', 'rejected']
-      );
+
+      allow delete: if (
+          isSignedIn() &&
+          (resource.data.creatorUserId == request.auth.uid || resource.data.userId == request.auth.uid) &&
+          resource.data.status in ['pending', 'rejected']
+        ) ||
+        isStaff();
     }
 
     match /private_integrations/{docId} {
@@ -240,17 +414,18 @@ service cloud.firestore {
         data.displayOrder is number &&
         data.taggedProductIds is list && data.taggedProductIds.size() <= 6 &&
         data.metricsSyncedAt is string && data.metricsSyncedAt.size() <= 64 &&
-        (!('customTitle' in data) || data.customTitle == null || (data.customTitle is string && data.customTitle.size() <= 300)) &&
-        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 5000)) &&
-        (!('channelTitle' in data) || data.channelTitle == null || (data.channelTitle is string && data.channelTitle.size() <= 200)) &&
+        isOptionalString(data, 'customTitle', 300) &&
+        isOptionalString(data, 'description', 5000) &&
+        isOptionalString(data, 'channelTitle', 200) &&
         (!('privacyStatus' in data) || data.privacyStatus == null || data.privacyStatus in ['public', 'unlisted', 'private']) &&
-        (!('createdAt' in data) || data.createdAt == null || (data.createdAt is string && data.createdAt.size() <= 64)) &&
-        (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is string && data.updatedAt.size() <= 64));
+        isOptionalString(data, 'createdAt', 64) &&
+        isOptionalString(data, 'updatedAt', 64);
     }
 
     // youtube_shorts - Synced official YouTube channel Shorts with storefront curation
     match /youtube_shorts/{videoId} {
-      allow read: if (resource != null && resource.data.isVisible == true) || isStaff();
+      allow get: if (resource != null && resource.data.isVisible == true) || isStaff();
+      allow list: if resource.data.isVisible == true || isStaff();
       allow create: if isStaff() &&
         videoId.matches('^[a-zA-Z0-9_\\-]{6,32}$') &&
         request.resource.data.videoId == videoId &&
@@ -267,22 +442,22 @@ service cloud.firestore {
     // ==========================================
 
     match /products/{productId} {
-      allow read: if true;
+      allow get, list: if true;
       allow write: if isStaff();
     }
 
     match /taxonomies/{taxonomyId} {
-      allow read: if true;
+      allow get, list: if true;
       allow write: if isStaff();
     }
 
     match /brands/{brandId} {
-      allow read: if true;
+      allow get, list: if true;
       allow write: if isStaff();
     }
 
     match /categories/{categoryId} {
-      allow read: if true;
+      allow get, list: if true;
       allow write: if isStaff();
     }
 
@@ -304,21 +479,21 @@ service cloud.firestore {
         data.label is string && data.label.size() <= 200 &&
         data.metaTitle is string && data.metaTitle.size() <= 200 &&
         data.metaDescription is string && data.metaDescription.size() <= 500 &&
-        (!('ogImage' in data) || data.ogImage == null || (data.ogImage is string && data.ogImage.size() <= 1200)) &&
-        (!('ogImageAlt' in data) || data.ogImageAlt == null || (data.ogImageAlt is string && data.ogImageAlt.size() <= 300)) &&
+        isOptionalString(data, 'ogImage', 1200) &&
+        isOptionalString(data, 'ogImageAlt', 300) &&
         (!('keywords' in data) || (data.keywords is list && data.keywords.size() <= 30 && (data.keywords.size() == 0 || data.keywords[0] is string))) &&
-        (!('canonicalUrl' in data) || data.canonicalUrl == null || (data.canonicalUrl is string && data.canonicalUrl.size() <= 600)) &&
+        isOptionalString(data, 'canonicalUrl', 600) &&
         (!('ogType' in data) || data.ogType == null || data.ogType in ['website', 'product', 'article']) &&
         (!('noindex' in data) || data.noindex is bool) &&
         (!('faqs' in data) || (data.faqs is list && data.faqs.size() <= 25 && (data.faqs.size() == 0 || data.faqs[0] is map))) &&
         (!('showFaqsOnPage' in data) || data.showFaqsOnPage is bool) &&
-        (!('customJsonLd' in data) || data.customJsonLd == null || (data.customJsonLd is string && data.customJsonLd.size() <= 16000)) &&
-        (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
-        (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 200));
+        isOptionalString(data, 'customJsonLd', 16000) &&
+        isOptionalString(data, 'updatedAt', 64) &&
+        isOptionalString(data, 'updatedBy', 200);
     }
 
     match /seo_pages/{pageId} {
-      allow read: if true;
+      allow get, list: if true;
       allow create: if isStaff() && isValidSeoPageId(pageId) && isValidSeoPage(request.resource.data, pageId);
       allow update: if isStaff() && isValidSeoPageId(pageId) && isValidSeoPage(request.resource.data, pageId) &&
         request.resource.data.id == resource.data.id;
@@ -343,28 +518,27 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
         data.category in ['routine', 'sun_care', 'sensitive', 'acne', 'dry_skin', 'authentication', 'ingredients', 'layering'] &&
         data.publishedDate is string && data.publishedDate.size() <= 64 &&
-        (!('titleBN' in data) || data.titleBN == null || (data.titleBN is string && data.titleBN.size() <= 400)) &&
-        (!('excerpt' in data) || data.excerpt == null || (data.excerpt is string && data.excerpt.size() <= 1000)) &&
-        (!('excerptBN' in data) || data.excerptBN == null || (data.excerptBN is string && data.excerptBN.size() <= 1200)) &&
+        isOptionalString(data, 'titleBN', 400) &&
+        isOptionalString(data, 'excerpt', 1000) &&
+        isOptionalString(data, 'excerptBN', 1200) &&
         (!('status' in data) || data.status in ['published', 'draft']) &&
         (!('isDeleted' in data) || data.isDeleted is bool) &&
         (!('readingTimeMinutes' in data) || (data.readingTimeMinutes is number && data.readingTimeMinutes >= 1 && data.readingTimeMinutes <= 120)) &&
-        (!('lastUpdatedDate' in data) || data.lastUpdatedDate == null || (data.lastUpdatedDate is string && data.lastUpdatedDate.size() <= 64)) &&
-        (!('heroImage' in data) || data.heroImage == null || (data.heroImage is string && data.heroImage.size() <= 1500)) &&
-        (!('imageAltText' in data) || data.imageAltText == null || (data.imageAltText is string && data.imageAltText.size() <= 400)) &&
+        isOptionalString(data, 'lastUpdatedDate', 64) &&
+        isOptionalString(data, 'heroImage', 1500) &&
+        isOptionalString(data, 'imageAltText', 400) &&
         (!('targetSkinTypes' in data) || (data.targetSkinTypes is list && data.targetSkinTypes.size() <= 20 && (data.targetSkinTypes.size() == 0 || data.targetSkinTypes[0] is string))) &&
         (!('keyIngredients' in data) || (data.keyIngredients is list && data.keyIngredients.size() <= 30 && (data.keyIngredients.size() == 0 || data.keyIngredients[0] is string))) &&
         (!('recommendedBrandSlugs' in data) || (data.recommendedBrandSlugs is list && data.recommendedBrandSlugs.size() <= 20 && (data.recommendedBrandSlugs.size() == 0 || data.recommendedBrandSlugs[0] is string))) &&
         (!('recommendedProductIds' in data) || (data.recommendedProductIds is list && data.recommendedProductIds.size() <= 24 && (data.recommendedProductIds.size() == 0 || data.recommendedProductIds[0] is string))) &&
-        (!('content' in data) || data.content == null || (data.content is string && data.content.size() <= 60000)) &&
-        (!('contentBN' in data) || data.contentBN == null || (data.contentBN is string && data.contentBN.size() <= 60000)) &&
+        isOptionalString(data, 'content', 60000) &&
+        isOptionalString(data, 'contentBN', 60000) &&
         (!('faqs' in data) || (data.faqs is list && data.faqs.size() <= 30 && (data.faqs.size() == 0 || data.faqs[0] is map))) &&
         (!('author' in data) || data.author == null || data.author is map);
     }
 
-    // educational_articles - Public read for dynamic skincare guides, verified staff only writes
     match /educational_articles/{articleId} {
-      allow read: if true;
+      allow get, list: if true;
       allow create: if isStaff() && isValidArticleId(articleId) && isValidEducationalArticle(request.resource.data, articleId);
       allow update: if isStaff() && isValidArticleId(articleId) && isValidEducationalArticle(request.resource.data, articleId);
       allow delete: if isStaff() && isValidArticleId(articleId);
@@ -374,27 +548,49 @@ service cloud.firestore {
     // ORDERS & COMMERCE TRANSACTIONS
     // ==========================================
 
+    function isOrderOwner(orderData) {
+      return isSignedIn() && (
+        ('customer_uid' in orderData && orderData.customer_uid == request.auth.uid) ||
+        ('customerId' in orderData && orderData.customerId == request.auth.uid) ||
+        ('userId' in orderData && orderData.userId == request.auth.uid) ||
+        (isEmailVerified() && 'customerEmail' in orderData && orderData.customerEmail == request.auth.token.email)
+      );
+    }
+
+    function isValidPublicOrderCreate(data) {
+      return data.status in ['pending', 'unpaid'] &&
+        data.items is list &&
+        data.items.size() > 0 &&
+        data.items.size() <= 100 &&
+        data.totalAmount is number &&
+        data.totalAmount >= 0 &&
+        data.totalAmount <= 10000000 &&
+        isOptionalString(data, 'customerName', 160) &&
+        isOptionalString(data, 'customerPhone', 40) &&
+        isOptionalString(data, 'customerEmail', 200) &&
+        isOptionalString(data, 'address', 600) &&
+        isOptionalString(data, 'customerNotes', 1000) &&
+        (
+          (!isSignedIn() && !('customer_uid' in data) && !('userId' in data)) ||
+          (isSignedIn() &&
+            (!('customer_uid' in data) || data.customer_uid == request.auth.uid) &&
+            (!('userId' in data) || data.userId == request.auth.uid))
+        );
+    }
+
     match /orders/{orderId} {
-      allow read: if isStaff() || (
-        isSignedIn() && (
-          resource == null ||
-          resource.data.customer_uid == request.auth.uid ||
-          resource.data.customerId == request.auth.uid ||
-          resource.data.userId == request.auth.uid ||
-          (resource.data.customerEmail != null && resource.data.customerEmail == request.auth.token.email)
-        )
-      );
-      allow create: if isStaff() || (
-        request.resource.data.status in ['pending', 'unpaid'] &&
-        request.resource.data.items is list &&
-        request.resource.data.items.size() > 0 &&
-        request.resource.data.totalAmount is number &&
-        request.resource.data.totalAmount >= 0
-      );
-      allow update: if isStaff() || (
-        isSignedIn() && 
-        (resource.data.customer_uid == request.auth.uid || resource.data.userId == request.auth.uid) &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['customerNotes', 'updatedAt'])
+      allow get: if (resource != null && isOrderOwner(resource.data)) || isStaff();
+      allow list: if isOrderOwner(resource.data) || isStaff();
+      allow create: if isValidId(orderId) && (isValidPublicOrderCreate(request.resource.data) || isStaff());
+      allow update: if isValidId(orderId) && (
+        (
+          isSignedIn() &&
+          (resource.data.customer_uid == request.auth.uid || resource.data.userId == request.auth.uid) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['customerNotes', 'updatedAt']) &&
+          isOptionalString(request.resource.data, 'customerNotes', 1000) &&
+          isOptionalTimestampOrString(request.resource.data, 'updatedAt')
+        ) ||
+        isStaff()
       );
       allow delete: if isStaff();
     }
@@ -403,27 +599,70 @@ service cloud.firestore {
       allow read, write: if isStaff();
     }
 
+    function isValidReviewCreate(data, reviewId) {
+      return data.keys().hasAll(['id', 'productId', 'userId', 'userName', 'rating', 'comment', 'isVerifiedPurchaser', 'status', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'productId', 'userId', 'userName', 'userEmail', 'rating',
+          'title', 'comment', 'photos', 'isVerifiedPurchaser', 'status',
+          'createdAt', 'helpfulCount', 'helpfulVoters'
+        ]) &&
+        data.id == reviewId &&
+        data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 160 &&
+        data.userId == request.auth.uid &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        isOptionalString(data, 'userEmail', 200) &&
+        isOptionalString(data, 'title', 200) &&
+        data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 4000 &&
+        (!('photos' in data) || (data.photos is list && data.photos.size() <= 6)) &&
+        data.isVerifiedPurchaser == false &&
+        data.status == 'pending' &&
+        data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+        (!('helpfulCount' in data) || data.helpfulCount == 0) &&
+        (!('helpfulVoters' in data) || (data.helpfulVoters is list && data.helpfulVoters.size() == 0)) &&
+        data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
     match /product_reviews/{reviewId} {
-      allow read: if resource == null ||
-        !('status' in resource.data) ||
-        resource.data.status == 'approved' ||
-        isStaff() ||
-        (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isStaff() || (
-        isSignedIn() &&
-        request.resource.data.userId == request.auth.uid &&
-        request.resource.data.isVerifiedPurchaser == false &&
-        request.resource.data.status == 'pending' &&
-        request.resource.data.rating is number &&
-        request.resource.data.rating >= 1 &&
-        request.resource.data.rating <= 5
+      allow get: if (resource != null && (
+          !('status' in resource.data) ||
+          resource.data.status == 'approved' ||
+          (isSignedIn() && resource.data.userId == request.auth.uid)
+        )) ||
+        isStaff();
+
+      allow list: if resource.data.status == 'approved' ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isStaff();
+
+      allow create: if isValidId(reviewId) && (
+        (isSignedIn() && isValidReviewCreate(request.resource.data, reviewId)) ||
+        isStaff()
       );
       allow update, delete: if isStaff();
     }
 
+    function isValidChatLeadCreate(data, leadId) {
+      return data.keys().hasAll(['id', 'customer_name', 'items', 'total', 'status']) &&
+        data.keys().hasOnly([
+          'id', 'customer_name', 'customer_phone', 'customer_address',
+          'items', 'total', 'conversation_summary', 'status',
+          'created_at', 'last_updated_at'
+        ]) &&
+        data.id == leadId &&
+        data.customer_name is string && data.customer_name.size() <= 120 &&
+        isOptionalString(data, 'customer_phone', 40) &&
+        isOptionalString(data, 'customer_address', 500) &&
+        isOptionalString(data, 'conversation_summary', 4000) &&
+        data.items is list && data.items.size() <= 50 &&
+        data.total is number && data.total >= 0 && data.total <= 10000000 &&
+        data.status in ['sent_to_whatsapp', 'needs_follow_up'] &&
+        isOptionalTimestampOrString(data, 'created_at') &&
+        isOptionalTimestampOrString(data, 'last_updated_at');
+    }
+
     match /chat_leads/{leadId} {
-      allow create: if true;
-      allow read, update, delete: if isStaff();
+      allow create: if isValidId(leadId) && (isValidChatLeadCreate(request.resource.data, leadId) || isStaff());
+      allow get, list, update, delete: if isStaff();
     }
 
     // ==========================================
@@ -451,6 +690,7 @@ service cloud.firestore {
     match /ai_agent_runs/{runId} {
       allow read, write: if isStaff();
     }
+
     function isValidDeliveryMapSummary(data) {
       return data.keys().hasAll(['updatedAt', 'totalOrdersMapped', 'areas']) &&
         data.keys().hasOnly(['updatedAt', 'totalOrdersMapped', 'areas']) &&
@@ -469,19 +709,19 @@ service cloud.firestore {
     }
 
     match /site_settings/{settingId} {
-      allow read: if true;
+      allow get, list: if true;
       allow create, update: if isStaff() && (settingId != 'delivery_map_summary' || isValidDeliveryMapSummary(request.resource.data));
       allow delete: if isStaff();
     }
     match /settings/{settingId} {
-      allow read: if true;
+      allow get, list: if true;
       allow write: if isStaff();
     }
     match /reel_metric_audits/{auditId} {
       allow read, write: if isStaff();
     }
     match /cloudinary_images/{imageId} {
-      allow read: if true;
+      allow get, list: if true;
       allow write: if isStaff();
     }
     match /slack_users/{slackUserId} {
@@ -497,27 +737,65 @@ service cloud.firestore {
       allow read, create: if isStaff();
       allow update, delete: if false;
     }
+
     match /loyalty_ledger/{entryId} {
-      allow read: if isStaff() || (isSignedIn() && resource != null && resource.data.userId == request.auth.uid);
+      allow get: if (isSignedIn() && resource != null && resource.data.userId == request.auth.uid) || isStaff();
+      allow list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isStaff();
       allow write: if isStaff();
     }
+
     match /abandoned_carts/{cartId} {
       allow read, write: if isStaff();
     }
+
+    function isValidSupportTicketCreate(data, ticketId) {
+      return data.keys().hasAll(['id', 'customerName', 'customerPhone', 'subject', 'status', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'ticketNumber', 'orderId', 'userId', 'customerName',
+          'customerPhone', 'customerEmail', 'subject', 'description',
+          'category', 'status', 'priority', 'createdAt', 'updatedAt',
+          'messages', 'attachments'
+        ]) &&
+        data.id == ticketId &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+        data.customerPhone is string && data.customerPhone.size() >= 6 && data.customerPhone.size() <= 40 &&
+        isOptionalString(data, 'customerEmail', 200) &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 240 &&
+        isOptionalString(data, 'description', 4000) &&
+        data.status in ['open', 'pending'] &&
+        isOptionalString(data, 'priority', 32) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        (
+          (!isSignedIn() && !('userId' in data)) ||
+          (isSignedIn() && (!('userId' in data) || data.userId == request.auth.uid))
+        );
+    }
+
     match /support_tickets/{ticketId} {
-      allow read: if isStaff() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if true;
+      allow get: if (isSignedIn() && resource != null && resource.data.userId == request.auth.uid) || isStaff();
+      allow list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isStaff();
+      allow create: if isValidId(ticketId) && (isValidSupportTicketCreate(request.resource.data, ticketId) || isStaff());
       allow update, delete: if isStaff();
     }
+
     match /pos_sessions/{sessionId} {
       allow read, write: if isStaff();
       match /scans/{scanId} {
         allow read, write: if isStaff();
       }
     }
-    match /admin_notifications/{notificationId} {
-      allow read, write: if isStaff();
+
+    function isValidAdminNotification(data) {
+      return (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 100)) &&
+        (!('dismissedBy' in data) || (data.dismissedBy is list && data.dismissedBy.size() <= 100));
     }
+
+    match /admin_notifications/{notificationId} {
+      allow get, list: if isStaff();
+      allow create, update: if isStaff() && isValidId(notificationId) && isValidAdminNotification(request.resource.data);
+      allow delete: if isStaff();
+    }
+
     match /payment_idempotency/{keyId} {
       allow read, write: if isStaff();
     }
@@ -561,58 +839,65 @@ service cloud.firestore {
     }
 
     match /wholesale_customers/{customerId} {
-      allow read: if isStaff() || (
-        isSignedIn() && (
-          request.auth.uid == customerId || 
-          (resource != null && (resource.data.userId == request.auth.uid || resource.data.id == request.auth.uid))
-        )
-      );
+      allow get: if isOwner(customerId) ||
+        (isSignedIn() && resource != null && (resource.data.userId == request.auth.uid || resource.data.id == request.auth.uid)) ||
+        isStaff();
+      allow list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isStaff();
 
-      // Only Super Admin can directly create wholesalers, or applicants can submit a validated pending request
-      allow create: if isSuperAdmin() || isValidWholesaleApplication(request.resource.data, customerId);
+      allow create: if isValidId(customerId) && (isValidWholesaleApplication(request.resource.data, customerId) || isSuperAdmin());
 
-      // Only Super Admin can approve/reject/activate/suspend/change creditLimit or tier;
-      // Staff may update order ledger totals & non-privileged profile details;
-      // Owner may update their own non-privileged profile fields or re-submit a rejected application to pending.
-      allow update: if isSuperAdmin() || (
-        isStaff() &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'wholesaleAccess', 'status', 'creditLimit', 'tier', 'reviewedBy', 'reviewedAt', 'rejectionReason'
-        ])
-      ) || (
-        isSignedIn() &&
-        (request.auth.uid == customerId || (resource != null && resource.data.userId == request.auth.uid)) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'wholesaleAccess', 'creditLimit', 'currentDue', 'totalDue', 'totalPaid',
-          'totalOrders', 'totalWholesalePurchase', 'totalPurchasedBDT', 'tier',
-          'reviewedBy', 'reviewedAt', 'rejectionReason'
-        ]) &&
+      allow update: if isValidId(customerId) && (
+        isSuperAdmin() ||
         (
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
-          (resource.data.status == 'rejected' &&
-           request.resource.data.status == 'pending' &&
-           request.resource.data.wholesaleAccess == false &&
-           request.resource.data.privacyPolicyAccepted == true)
+          isStaff() &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'wholesaleAccess', 'status', 'creditLimit', 'tier', 'reviewedBy', 'reviewedAt', 'rejectionReason'
+          ])
+        ) ||
+        (
+          isSignedIn() &&
+          (request.auth.uid == customerId || (resource != null && resource.data.userId == request.auth.uid)) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'phone', 'altPhone', 'email', 'businessName', 'storeName', 'pageName',
+            'businessType', 'location', 'address', 'businessAddress', 'facebookPageUrl',
+            'instagramUrl', 'whatsappNumber', 'websiteUrl', 'tradeLicenseNumber',
+            'expectedMonthlyVolume', 'logoUrl', 'notes', 'privacyPolicyAccepted',
+            'privacyPolicyAcceptedAt', 'status', 'updatedAt'
+          ]) &&
+          (
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
+            (resource.data.status == 'rejected' &&
+             request.resource.data.status == 'pending' &&
+             request.resource.data.wholesaleAccess == false &&
+             request.resource.data.privacyPolicyAccepted == true)
+          )
         )
       );
 
-      // Only Super Admin can delete a wholesaler
       allow delete: if isSuperAdmin();
     }
 
     match /wholesale_payments/{paymentId} {
-      allow read: if isAdminOrSuperAdmin() || (
-        isSignedIn() && resource != null && (
-          resource.data.wholesaleCustomerId == request.auth.uid || 
-          resource.data.userId == request.auth.uid
-        )
-      );
+      allow get: if (
+          isSignedIn() && resource != null && (
+            resource.data.wholesaleCustomerId == request.auth.uid ||
+            resource.data.userId == request.auth.uid
+          )
+        ) ||
+        isAdminOrSuperAdmin();
+      allow list: if (
+          isSignedIn() && (
+            resource.data.wholesaleCustomerId == request.auth.uid ||
+            resource.data.userId == request.auth.uid
+          )
+        ) ||
+        isAdminOrSuperAdmin();
       allow write: if isAdminOrSuperAdmin();
     }
 
     function isApprovedWholesaler() {
       return isSignedIn() && (
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        (userDocExists() &&
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.wholesaleAccess == true) ||
         (exists(/databases/$(database)/documents/wholesale_customers/$(request.auth.uid)) &&
          (get(/databases/$(database)/documents/wholesale_customers/$(request.auth.uid)).data.wholesaleAccess == true ||
@@ -651,21 +936,21 @@ service cloud.firestore {
         data.updatedAt is string && data.updatedAt.size() <= 64;
     }
 
-    match /wholesale_orders/{orderId} {
-      allow read: if isStaff() || (
-        isSignedIn() && (
-          resource == null ||
-          resource.data.userId == request.auth.uid ||
-          resource.data.customerId == request.auth.uid ||
-          resource.data.wholesaleCustomerId == request.auth.uid ||
-          ('customer' in resource.data && resource.data.customer is map && resource.data.customer.userId == request.auth.uid)
-        )
+    function isWholesaleOrderOwner(orderData) {
+      return isSignedIn() && (
+        orderData.userId == request.auth.uid ||
+        ('customerId' in orderData && orderData.customerId == request.auth.uid) ||
+        ('wholesaleCustomerId' in orderData && orderData.wholesaleCustomerId == request.auth.uid) ||
+        ('customer' in orderData && orderData.customer is map && orderData.customer.userId == request.auth.uid)
       );
-      allow create: if isStaff() || (
-        isSignedIn() &&
-        isValidWholesaleOrderId(orderId) &&
-        isValidWholesalerOrderCreate(request.resource.data, orderId) &&
-        isApprovedWholesaler()
+    }
+
+    match /wholesale_orders/{orderId} {
+      allow get: if (resource != null && isWholesaleOrderOwner(resource.data)) || isStaff();
+      allow list: if isWholesaleOrderOwner(resource.data) || isStaff();
+      allow create: if isValidWholesaleOrderId(orderId) && (
+        (isSignedIn() && isValidWholesalerOrderCreate(request.resource.data, orderId) && isApprovedWholesaler()) ||
+        isStaff()
       );
       allow update, delete: if isStaff();
     }
@@ -674,16 +959,36 @@ service cloud.firestore {
     // FCM NOTIFICATIONS & COUPONS
     // ==========================================
 
+    function isValidFcmToken(data) {
+      return data.keys().hasAll(['token', 'userId', 'enabled']) &&
+        data.keys().hasOnly([
+          'token', 'vapidKey', 'userId', 'userRole', 'userAgent',
+          'platform', 'createdAt', 'lastActiveAt', 'enabled'
+        ]) &&
+        data.token is string && data.token.size() >= 10 && data.token.size() <= 512 &&
+        data.userId is string && data.userId == request.auth.uid &&
+        data.enabled is bool &&
+        isOptionalString(data, 'vapidKey', 256) &&
+        isOptionalString(data, 'userRole', 64) &&
+        isOptionalString(data, 'userAgent', 512) &&
+        isOptionalString(data, 'platform', 64) &&
+        isOptionalString(data, 'createdAt', 64) &&
+        isOptionalString(data, 'lastActiveAt', 64);
+    }
+
     match /fcm_tokens/{tokenId} {
-      allow read: if isStaff() || (isSignedIn() && resource != null && resource.data.userId == request.auth.uid);
-      allow create, update: if request.resource.data.token is string &&
-        request.resource.data.token.size() >= 10 &&
-        (!('userId' in request.resource.data) || request.resource.data.userId == null || (isSignedIn() && request.resource.data.userId == request.auth.uid));
-      allow delete: if isStaff() || (isSignedIn() && resource != null && resource.data.userId == request.auth.uid);
+      allow get: if (isSignedIn() && resource != null && resource.data.userId == request.auth.uid) || isStaff();
+      allow list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isStaff();
+      allow create: if isSignedIn() && isValidId(tokenId) && isValidFcmToken(request.resource.data);
+      allow update: if isSignedIn() &&
+        isValidId(tokenId) &&
+        resource.data.userId == request.auth.uid &&
+        isValidFcmToken(request.resource.data);
+      allow delete: if (isSignedIn() && resource != null && resource.data.userId == request.auth.uid) || isStaff();
     }
 
     match /coupons/{couponId} {
-      allow read: if true;
+      allow get, list: if true;
       allow create, update, delete: if isStaff();
     }
 
@@ -707,7 +1012,7 @@ service cloud.firestore {
     }
 
     match /data_deletion_requests/{requestId} {
-      allow get: if isStaff() || isValidDeletionRequestId(requestId);
+      allow get: if isValidDeletionRequestId(requestId) || isStaff();
       allow list: if isStaff();
       allow create: if isValidDeletionRequestId(requestId) && isValidDeletionRequest(request.resource.data, requestId);
       allow update, delete: if isStaff();

@@ -15,9 +15,12 @@ import {
   query,
   where,
   orderBy,
+  limit,
+  startAfter,
   onSnapshot,
   setDoc,
-  updateDoc
+  updateDoc,
+  QueryDocumentSnapshot
 } from 'firebase/firestore';
 
 export interface CreateWholesaleOrderItemInput {
@@ -986,11 +989,11 @@ export const wholesaleOrderService = {
       } as WholesaleOrder;
     };
 
-    // 1. Prefer direct authenticated Firestore queries (avoids server REST 20-doc cap & silent empty returns)
+    // 1. Prefer direct authenticated Firestore queries (bounded & avoiding 5x redundant queries)
     try {
       const ordersCol = collection(db, 'wholesale_orders');
       if (!userId) {
-        const snap = await getDocs(query(ordersCol, orderBy('createdAt', 'desc')));
+        const snap = await getDocs(query(ordersCol, orderBy('createdAt', 'desc'), limit(50)));
         const orders: WholesaleOrder[] = [];
         snap.forEach((docSnap) => {
           orders.push(normalizeOrder(docSnap.id, docSnap.data()));
@@ -999,21 +1002,23 @@ export const wholesaleOrderService = {
           return sortOrdersByCreatedAtDesc(orders);
         }
       } else {
-        const targetIds = Array.from(
-          new Set([userId, ...(extraCustomerIds || [])].filter((v): v is string => Boolean(v && v.trim())))
-        );
         const merged = new Map<string, WholesaleOrder>();
-
-        const snaps = await Promise.all(
-          targetIds.flatMap((id) => [
-            getDocs(query(ordersCol, where('userId', '==', id))).catch(() => null),
-            getDocs(query(ordersCol, where('wholesaleCustomerId', '==', id))).catch(() => null),
-            getDocs(query(ordersCol, where('customerId', '==', id))).catch(() => null),
-            getDocs(query(ordersCol, where('customer.userId', '==', id))).catch(() => null),
-            getDocs(query(ordersCol, where('customer.wholesaleCustomerId', '==', id))).catch(() => null)
-          ])
+        const distinctExtraIds = Array.from(
+          new Set((extraCustomerIds || []).filter((v): v is string => Boolean(v && v.trim() && v !== userId)))
         );
 
+        const queriesToRun = [
+          getDocs(query(ordersCol, where('userId', '==', userId), orderBy('createdAt', 'desc'), limit(50))).catch(() =>
+            getDocs(query(ordersCol, where('userId', '==', userId), limit(50))).catch(() => null)
+          ),
+          ...distinctExtraIds.map((wsId) =>
+            getDocs(query(ordersCol, where('wholesaleCustomerId', '==', wsId), orderBy('createdAt', 'desc'), limit(50))).catch(() =>
+              getDocs(query(ordersCol, where('wholesaleCustomerId', '==', wsId), limit(50))).catch(() => null)
+            )
+          ),
+        ];
+
+        const snaps = await Promise.all(queriesToRun);
         snaps.forEach((snap) => {
           snap?.forEach((docSnap) => {
             merged.set(docSnap.id, normalizeOrder(docSnap.id, docSnap.data()));
@@ -1072,20 +1077,53 @@ export const wholesaleOrderService = {
   },
 
   /**
-   * Live real-time subscription to wholesale orders
+   * Cursor-paginated wholesale orders fetcher.
+   */
+  async fetchWholesaleOrdersPage(options: {
+    userId?: string;
+    pageSize?: number;
+    startAfterDoc?: QueryDocumentSnapshot | null;
+  } = {}): Promise<{
+    items: WholesaleOrder[];
+    lastDoc: QueryDocumentSnapshot | null;
+    hasMore: boolean;
+  }> {
+    const pageSize = Math.min(Math.max(1, options.pageSize || 50), 100);
+    const constraints: any[] = [];
+    if (options.userId) {
+      constraints.push(where('userId', '==', options.userId));
+    }
+    constraints.push(orderBy('createdAt', 'desc'), limit(pageSize + 1));
+    if (options.startAfterDoc) {
+      constraints.push(startAfter(options.startAfterDoc));
+    }
+
+    const snap = await getDocs(query(collection(db, 'wholesale_orders'), ...constraints));
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    return {
+      items: docs.map((d) => ({ id: d.id, ...d.data() } as WholesaleOrder)),
+      lastDoc: docs.length > 0 ? docs[docs.length - 1] : null,
+      hasMore,
+    };
+  },
+
+  /**
+   * Live real-time subscription to bounded recent wholesale orders
    */
   subscribeWholesaleOrders(
     userId?: string,
-    callback?: (orders: WholesaleOrder[]) => void
+    callback?: (orders: WholesaleOrder[]) => void,
+    maxDocs = 50
   ): () => void {
     if (!callback) return () => {};
 
     try {
       const ordersCol = collection(db, 'wholesale_orders');
-      // Avoid requiring a composite index on (userId, createdAt) for per-user queries
+      const boundedLimit = Math.min(Math.max(1, maxDocs), 100);
       const q = userId
-        ? query(ordersCol, where('userId', '==', userId))
-        : query(ordersCol, orderBy('createdAt', 'desc'));
+        ? query(ordersCol, where('userId', '==', userId), orderBy('createdAt', 'desc'), limit(boundedLimit))
+        : query(ordersCol, orderBy('createdAt', 'desc'), limit(boundedLimit));
 
       return onSnapshot(
         q,
@@ -1094,7 +1132,7 @@ export const wholesaleOrderService = {
           snap.forEach((docSnap) => {
             orders.push({ id: docSnap.id, ...docSnap.data() } as WholesaleOrder);
           });
-          callback(userId ? sortOrdersByCreatedAtDesc(orders) : orders);
+          callback(orders);
         },
         (err) => {
           console.warn('[WholesaleOrderService] onSnapshot subscription warning:', err);
