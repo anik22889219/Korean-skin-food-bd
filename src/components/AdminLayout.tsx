@@ -15,11 +15,17 @@ import { WhatsAppChatBot } from './WhatsAppChatBot';
 import { AdminNotificationBell } from './AdminNotificationBell';
 import { AdminMobileNav } from './AdminMobileNav';
 import { posService } from '../services/posService';
+import { productService } from '../services/productService';
 
 export const AdminLayout: React.FC = () => {
   const { profile, signOut } = useAuth();
   const navigate = useNavigate();
   const isAdminOrSuperAdmin = profile?.role === 'admin' || profile?.role === 'super_admin';
+
+  // Enable real-time product & stock listener only on authenticated Admin routes
+  useEffect(() => {
+    productService.enableRealtimeProductsListener();
+  }, []);
   
   // Real-time active POS sessions count for sidebar badge
   const [activePosCount, setActivePosCount] = useState<number>(0);

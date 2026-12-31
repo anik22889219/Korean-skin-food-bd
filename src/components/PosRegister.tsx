@@ -314,11 +314,19 @@ export default function PosRegister({ onBack, products }: PosRegisterProps) {
     };
   }, [user?.uid, userRole, operatorName, operatorEmail]);
 
-  // Periodic heartbeat for the active user session
+  // Enable real-time product listener on POS Register
+  useEffect(() => {
+    if (isAuthorized) {
+      productService.enableRealtimeProductsListener();
+    }
+  }, [isAuthorized]);
+
+  // Periodic heartbeat for the active user session (60s, paused while tab is hidden)
   useEffect(() => {
     if (!sessionId || !isAuthorized) return;
 
     const heartbeatTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const sessionRef = doc(db, 'pos_sessions', sessionId);
         const nowIso = new Date().toISOString();
@@ -330,7 +338,7 @@ export default function PosRegister({ onBack, products }: PosRegisterProps) {
           status: 'active'
         }).catch(() => {});
       } catch {}
-    }, 15000);
+    }, 60000);
 
     return () => {
       clearInterval(heartbeatTimer);
@@ -416,16 +424,13 @@ export default function PosRegister({ onBack, products }: PosRegisterProps) {
     return () => unsubscribe();
   }, [sessionId]);
 
-  // 4. Listen to orders for history
+  // 4. Subscribe to bounded shared orders cache from posService (avoids unbounded full-collection orders listener)
   useEffect(() => {
-    const q = query(collection(db, 'orders'));
-    const unsub = onSnapshot(q, (snapshot) => {
-      const ords: Order[] = [];
-      snapshot.forEach((d) => {
-        ords.push({ id: d.id, ...d.data() } as Order);
-      });
-      ords.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      setOrders(ords);
+    const unsub = posService.subscribe((ords) => {
+      const sorted = [...ords].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      setOrders(sorted);
     });
     return () => unsub();
   }, []);

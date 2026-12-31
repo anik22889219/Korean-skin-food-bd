@@ -9,12 +9,56 @@ import { queryClient } from '../lib/queryClient';
 import { queryKeys } from '../lib/queryKeys';
 import { posOfflineStorage } from './posOfflineStorage';
 import { fetchLogsFromMongo, postLogToMongo } from './mongoLogClient';
+import {
+  bumpCatalogMeta,
+  getCatalogMeta,
+  isLikelyCrawler,
+  isStaffLiveRoute,
+  isTimestampNewer,
+  loadStaticCatalogSnapshot,
+} from './catalogSnapshotClient';
+
+const PRODUCTS_SYNC_TS_KEY = 'ksf_products_synced_at_v1';
+const PRODUCTS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+function normalizeProductDoc(rawData: Product, docId?: string): Product {
+  const data = normalizeProductPricing(rawData);
+  const normalizedBrand = getCanonicalBrandName(data.brand) || data.brand;
+  return {
+    ...data,
+    id: docId || data.id,
+    brand: normalizedBrand,
+    barcodeNormalized: data.barcodeNormalized || normalizeBarcode(data.barcode),
+  };
+}
+
+function readProductsSyncedAt(): string | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    return localStorage.getItem(PRODUCTS_SYNC_TS_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeProductsSyncedAt(iso: string): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    localStorage.setItem(PRODUCTS_SYNC_TS_KEY, iso);
+  } catch {
+    // ignore
+  }
+}
 
 // Ensure products cache starts with INITIAL_PRODUCTS for instant availability
 let productsCache: Product[] = INITIAL_PRODUCTS;
+let hasHydratedStorefrontProducts = false;
+let storefrontHydrationPromise: Promise<Product[]> | null = null;
+let productsRealtimeStarted = false;
+
 if (typeof window !== 'undefined') {
   posOfflineStorage.getCachedProducts().then((cached) => {
-    if (cached && cached.length > 0) {
+    if (cached && cached.length > 0 && !hasHydratedStorefrontProducts) {
       productsCache = cached;
       notifySubscribers();
       try {
@@ -57,44 +101,116 @@ async function seedInitialProductsIfMissing(existingDocsCount: number) {
   isSeedingDone = true;
 }
 
-// Subscribe to real-time changes in products (bounded to prevent unbounded full-collection scans)
-onSnapshot(query(collection(db, 'products'), limit(400)), (snapshot) => {
-  const prods: Product[] = [];
-  snapshot.forEach((docSnap) => {
-    const rawData = docSnap.data() as Product;
-    const data = normalizeProductPricing(rawData);
-    const normalizedBrand = getCanonicalBrandName(data.brand) || data.brand;
-    prods.push({
-      ...data,
-      id: docSnap.id || data.id,
-      brand: normalizedBrand,
-      barcodeNormalized: data.barcodeNormalized || normalizeBarcode(data.barcode)
-    });
-  });
+function publishProducts(prods: Product[], syncedAtIso?: string) {
+  productsCache = prods;
+  notifySubscribers();
+  posOfflineStorage.cacheProducts(prods).catch(() => {});
+  if (syncedAtIso) {
+    writeProductsSyncedAt(syncedAtIso);
+  }
+  try {
+    queryClient.setQueryData(queryKeys.products.all, prods);
+    queryClient.invalidateQueries({ queryKey: queryKeys.products.lists() });
+    queryClient.invalidateQueries({ queryKey: queryKeys.brands.all });
+    queryClient.invalidateQueries({ queryKey: queryKeys.categories.all });
+  } catch {
+    // Ignored if queryClient not initialized in testing
+  }
+}
 
-  if (snapshot.empty && !isSeedingDone) {
-    seedInitialProductsIfMissing(0);
-  } else {
-    isSeedingDone = true;
-    productsCache = prods;
-    notifySubscribers();
-    // Persist to offline IndexedDB / browser storage for uninterrupted POS scanning
-    posOfflineStorage.cacheProducts(prods).catch(() => {});
+async function hydrateProductsForStorefront(forceRefresh = false): Promise<Product[]> {
+  if (typeof window === 'undefined') return productsCache;
+  if (storefrontHydrationPromise && !forceRefresh) return storefrontHydrationPromise;
+
+  storefrontHydrationPromise = (async () => {
     try {
-      queryClient.setQueryData(queryKeys.products.all, prods);
-      queryClient.invalidateQueries({ queryKey: queryKeys.products.lists() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.brands.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.categories.all });
-    } catch {
-      // Ignored if queryClient not initialized in testing
+      const [offlineProds, snapshot] = await Promise.all([
+        posOfflineStorage.getCachedProducts().catch(() => [] as Product[]),
+        loadStaticCatalogSnapshot(),
+      ]);
+
+      let effectiveSyncedAt = readProductsSyncedAt();
+      let hasLiveLocalCache = offlineProds.length > 0;
+      if (offlineProds.length > 0 && !productsRealtimeStarted) {
+        productsCache = offlineProds;
+      }
+
+      if (snapshot?.products && Array.isArray(snapshot.products) && snapshot.products.length > 0) {
+        if (!hasLiveLocalCache || isTimestampNewer(snapshot.generatedAt, effectiveSyncedAt)) {
+          const normalizedSnap = snapshot.products.map((raw: any) =>
+            normalizeProductDoc(raw as Product, raw?.id)
+          );
+          publishProducts(normalizedSnap, snapshot.generatedAt);
+          effectiveSyncedAt = snapshot.generatedAt;
+          hasLiveLocalCache = true;
+        }
+      }
+
+      if (isLikelyCrawler()) {
+        hasHydratedStorefrontProducts = true;
+        return productsCache;
+      }
+
+      const meta = await getCatalogMeta(forceRefresh);
+      const localAgeMs = effectiveSyncedAt ? Date.now() - Date.parse(effectiveSyncedAt) : Infinity;
+      const isLocalStale = !hasLiveLocalCache || !Number.isFinite(localAgeMs) || localAgeMs > PRODUCTS_CACHE_TTL_MS;
+      const needsRemoteRefresh =
+        forceRefresh ||
+        isLocalStale ||
+        isTimestampNewer(meta?.productsUpdatedAt, effectiveSyncedAt);
+
+      if (!needsRemoteRefresh) {
+        hasHydratedStorefrontProducts = true;
+        return productsCache;
+      }
+
+      const snap = await getDocs(query(collection(db, 'products'), limit(400)));
+      const prods: Product[] = [];
+      snap.forEach((docSnap) => {
+        prods.push(normalizeProductDoc(docSnap.data() as Product, docSnap.id));
+      });
+      if (prods.length > 0) {
+        publishProducts(prods, meta?.productsUpdatedAt || new Date().toISOString());
+      }
+      hasHydratedStorefrontProducts = true;
+      return productsCache;
+    } catch (err: any) {
+      console.warn('[ProductService] hydrateProductsForStorefront warning, keeping cached products:', err);
+      hasHydratedStorefrontProducts = true;
+      return productsCache;
+    } finally {
+      storefrontHydrationPromise = null;
     }
-  }
-}, (err) => {
-  console.warn('[Firebase] products onSnapshot warning:', err);
-  if (err?.code === 'permission-denied' || err?.message?.includes('permission') || err?.message?.includes('Permission')) {
-    handleFirestoreError(err, OperationType.GET, 'products', false);
-  }
-});
+  })();
+
+  return storefrontHydrationPromise;
+}
+
+// Lazy auth-gated real-time listener for Admin/POS routes ONLY (avoids 250+ Read Units per public visit)
+function startRealtimeProductsListener() {
+  if (productsRealtimeStarted || !auth.currentUser) return;
+  productsRealtimeStarted = true;
+  onSnapshot(query(collection(db, 'products'), limit(400)), (snapshot) => {
+    const prods: Product[] = [];
+    snapshot.forEach((docSnap) => {
+      prods.push(normalizeProductDoc(docSnap.data() as Product, docSnap.id));
+    });
+
+    if (snapshot.empty && !isSeedingDone) {
+      seedInitialProductsIfMissing(0);
+    } else {
+      isSeedingDone = true;
+      hasHydratedStorefrontProducts = true;
+      publishProducts(prods, new Date().toISOString());
+    }
+  }, (err) => {
+    productsRealtimeStarted = false;
+    console.warn('[Firebase] products onSnapshot warning:', err);
+    if (err?.code === 'permission-denied' || err?.message?.includes('permission') || err?.message?.includes('Permission')) {
+      handleFirestoreError(err, OperationType.GET, 'products', false);
+    }
+  });
+}
 
 // Lazy, auth-gated real-time listeners for admin inventory collections (avoids 600+ reads per storefront page load)
 let inventoryLogsListenerStarted = false;
@@ -172,72 +288,49 @@ function ensureStockReceiptsListener() {
 }
 
 export const productService = {
+  enableRealtimeProductsListener(): void {
+    startRealtimeProductsListener();
+  },
+
   getProducts(): Product[] {
+    if (isStaffLiveRoute() && auth.currentUser) {
+      startRealtimeProductsListener();
+    }
     return productsCache;
   },
 
-  async fetchProducts(): Promise<Product[]> {
-    if (productsCache && productsCache.length > 0) {
+  async fetchProducts(forceRefresh = false): Promise<Product[]> {
+    if (!forceRefresh && hasHydratedStorefrontProducts && productsCache.length > 0) {
       return productsCache;
     }
-    try {
-      const snap = await getDocs(query(collection(db, 'products'), limit(400)));
-      const prods: Product[] = [];
-      snap.forEach((docSnap) => {
-        const rawData = docSnap.data() as Product;
-        const data = normalizeProductPricing(rawData);
-        const normalizedBrand = getCanonicalBrandName(data.brand) || data.brand;
-        prods.push({
-          ...data,
-          id: docSnap.id || data.id,
-          brand: normalizedBrand,
-          barcodeNormalized: data.barcodeNormalized || normalizeBarcode(data.barcode),
-        });
-      });
-      productsCache = prods;
-      notifySubscribers();
-      posOfflineStorage.cacheProducts(prods).catch(() => {});
-      try {
-        queryClient.setQueryData(queryKeys.products.all, prods);
-        queryClient.invalidateQueries({ queryKey: queryKeys.products.lists() });
-        queryClient.invalidateQueries({ queryKey: queryKeys.brands.all });
-        queryClient.invalidateQueries({ queryKey: queryKeys.categories.all });
-      } catch {
-        // Safe guard
-      }
-      return prods;
-    } catch (err: any) {
-      console.warn('[ProductService] fetchProducts network warning, falling back to persistent offline cache:', err);
-      const offlineProds = await posOfflineStorage.getCachedProducts();
-      if (offlineProds.length > 0) {
-        productsCache = offlineProds;
-        notifySubscribers();
-        return offlineProds;
-      }
-      return productsCache;
-    }
+    return hydrateProductsForStorefront(forceRefresh);
   },
 
   async fetchProductById(idOrSlug: string): Promise<Product | null> {
     const cleanParam = (idOrSlug || '').trim();
     const lowerParam = cleanParam.toLowerCase();
-    const local = productsCache.find(
-      p => p.id === cleanParam || (p.seoSlug && p.seoSlug.toLowerCase() === lowerParam)
-    );
+    const findInCache = () =>
+      productsCache.find(
+        p => p.id === cleanParam || (p.seoSlug && p.seoSlug.toLowerCase() === lowerParam)
+      );
+
+    let local = findInCache();
     if (local) return local;
+
+    if (!hasHydratedStorefrontProducts) {
+      await hydrateProductsForStorefront();
+      local = findInCache();
+      if (local) return local;
+    }
+
+    if (isLikelyCrawler()) {
+      return posOfflineStorage.lookupProductOffline(cleanParam) || null;
+    }
 
     try {
       const docSnap = await getDoc(doc(db, 'products', cleanParam));
       if (docSnap.exists()) {
-        const rawData = docSnap.data() as Product;
-        const data = normalizeProductPricing(rawData);
-        const normalizedBrand = getCanonicalBrandName(data.brand) || data.brand;
-        const prod: Product = {
-          ...data,
-          id: docSnap.id || data.id,
-          brand: normalizedBrand,
-          barcodeNormalized: data.barcodeNormalized || normalizeBarcode(data.barcode),
-        };
+        const prod = normalizeProductDoc(docSnap.data() as Product, docSnap.id);
         productsCache = [...productsCache.filter(p => p.id !== prod.id), prod];
         try {
           queryClient.setQueryData(queryKeys.products.detail(cleanParam), prod);
@@ -247,7 +340,7 @@ export const productService = {
         return prod;
       }
 
-      // Fallback: resolve by seoSlug
+      // Fallback: resolve by seoSlug (uses indexed products.seoSlug)
       const slugQuery = query(
         collection(db, 'products'),
         where('seoSlug', '==', lowerParam),
@@ -256,15 +349,7 @@ export const productService = {
       const slugSnap = await getDocs(slugQuery);
       if (!slugSnap.empty) {
         const matchDoc = slugSnap.docs[0];
-        const rawData = matchDoc.data() as Product;
-        const data = normalizeProductPricing(rawData);
-        const normalizedBrand = getCanonicalBrandName(data.brand) || data.brand;
-        const prod: Product = {
-          ...data,
-          id: matchDoc.id || data.id,
-          brand: normalizedBrand,
-          barcodeNormalized: data.barcodeNormalized || normalizeBarcode(data.barcode),
-        };
+        const prod = normalizeProductDoc(matchDoc.data() as Product, matchDoc.id);
         productsCache = [...productsCache.filter(p => p.id !== prod.id), prod];
         try {
           queryClient.setQueryData(queryKeys.products.detail(cleanParam), prod);
@@ -286,6 +371,9 @@ export const productService = {
   subscribe(callback: (products: Product[]) => void): () => void {
     subscribers.add(callback);
     callback(productsCache);
+    if (!hasHydratedStorefrontProducts && typeof window !== 'undefined') {
+      void hydrateProductsForStorefront();
+    }
     return () => {
       subscribers.delete(callback);
     };
@@ -313,6 +401,7 @@ export const productService = {
       });
       await batch.commit().catch(console.error);
     }
+    void bumpCatalogMeta(['productsUpdatedAt']);
   },
 
   getProductById(idOrSlug: string): Product | undefined {
@@ -352,7 +441,9 @@ export const productService = {
     }
 
     // Save to Firestore asynchronously
-    setDoc(doc(db, 'products', product.id), sanitizeForFirestore(newProduct)).catch(console.error);
+    setDoc(doc(db, 'products', product.id), sanitizeForFirestore(newProduct))
+      .then(() => bumpCatalogMeta(['productsUpdatedAt']))
+      .catch(console.error);
     
     // log inventory creation
     this.logInventory(product.id, 'stock_in', product.stock, 0, product.stock, 'Initial creation');
@@ -399,7 +490,9 @@ export const productService = {
     }
 
     // Save to Firestore asynchronously
-    setDoc(doc(db, 'products', product.id), sanitizeForFirestore(updatedProduct)).catch(console.error);
+    setDoc(doc(db, 'products', product.id), sanitizeForFirestore(updatedProduct))
+      .then(() => bumpCatalogMeta(['productsUpdatedAt']))
+      .catch(console.error);
 
     if (oldProduct && oldProduct.stock !== product.stock) {
       const diff = product.stock - oldProduct.stock;
@@ -459,6 +552,7 @@ export const productService = {
     }
     try {
       await deleteDoc(doc(db, 'products', id));
+      void bumpCatalogMeta(['productsUpdatedAt']);
       return true;
     } catch (err: any) {
       console.error("Failed to delete product from Firestore:", err);
@@ -975,6 +1069,7 @@ export const productService = {
       stockReceiptsCache = [committedReceipt, ...stockReceiptsCache.filter(r => r.id !== committedReceipt.id)];
       notifySubscribers();
       notifyReceiptSubscribers();
+      void bumpCatalogMeta(['productsUpdatedAt']);
 
       // Trigger Slack notification asynchronously
       import('./slackNotificationService').then(({ slackNotificationService }) => {

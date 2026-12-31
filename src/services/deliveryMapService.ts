@@ -1,6 +1,13 @@
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { authFetch } from './apiClient';
+import {
+  getCatalogMeta,
+  isLikelyCrawler,
+  isStaffLiveRoute,
+  isTimestampNewer,
+  loadStaticCatalogSnapshot,
+} from './catalogSnapshotClient';
 
 export interface DeliveryAreaPin {
   id: string;
@@ -35,6 +42,8 @@ export interface ResolvedShopLocation {
 }
 
 const CACHE_KEY = 'ksf_delivery_map_summary_v1';
+const CACHE_TS_KEY = 'ksf_delivery_map_summary_v1_ts';
+const DELIVERY_MAP_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 const EMPTY_SUMMARY: DeliveryMapSummary = {
   updatedAt: '',
@@ -107,34 +116,74 @@ class DeliveryMapService {
     }
   }
 
-  private saveToCache(summary: DeliveryMapSummary) {
+  private saveToCache(summary: DeliveryMapSummary, ts = Date.now()) {
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(CACHE_KEY, JSON.stringify(summary));
+        localStorage.setItem(CACHE_TS_KEY, String(ts));
       }
     } catch {
       // ignore storage errors
     }
   }
 
+  private getCacheTimestamp(): number {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        return Number(localStorage.getItem(CACHE_TS_KEY) || '0');
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 0;
+  }
+
   private startRealtimeListener() {
-    if (this.snapshotStarted || !db) return;
+    if (this.snapshotStarted || !db || typeof window === 'undefined') return;
     this.snapshotStarted = true;
-    const docRef = doc(db, 'site_settings', 'delivery_map_summary');
-    onSnapshot(
-      docRef,
-      (snap) => {
+
+    void (async () => {
+      try {
+        const snapshot = await loadStaticCatalogSnapshot();
+        let localTs = this.getCacheTimestamp();
+        if (snapshot?.deliveryMapSummary && typeof snapshot.deliveryMapSummary === 'object') {
+          const localIso = localTs > 0 ? new Date(localTs).toISOString() : null;
+          if (!this.currentSummary.updatedAt || isTimestampNewer(snapshot.generatedAt, localIso)) {
+            const next = sanitizeSummary(snapshot.deliveryMapSummary);
+            this.currentSummary = next;
+            localTs = Date.parse(snapshot.generatedAt) || Date.now();
+            this.saveToCache(next, localTs);
+            this.notify();
+          }
+        }
+
+        if (isLikelyCrawler()) return;
+
+        const meta = await getCatalogMeta();
+        const localIso = localTs > 0 ? new Date(localTs).toISOString() : null;
+        const isFresh = localTs > 0 && Date.now() - localTs < DELIVERY_MAP_CACHE_TTL_MS;
+        const hasSnapDoc = Boolean(snapshot && 'deliveryMapSummary' in snapshot);
+        const needsFetch =
+          isStaffLiveRoute() ||
+          (!hasSnapDoc && !isFresh) ||
+          isTimestampNewer(meta?.deliveryMapUpdatedAt, localIso);
+
+        if (!needsFetch) return;
+
+        const docRef = doc(db, 'site_settings', 'delivery_map_summary');
+        const snap = await getDoc(docRef);
         if (snap.exists()) {
           const next = sanitizeSummary(snap.data());
           this.currentSummary = next;
           this.saveToCache(next);
           this.notify();
+        } else {
+          this.saveToCache(this.currentSummary);
         }
-      },
-      (error) => {
+      } catch (error) {
         handleFirestoreError(error, OperationType.GET, 'site_settings/delivery_map_summary', false);
       }
-    );
+    })();
   }
 
   private notify() {

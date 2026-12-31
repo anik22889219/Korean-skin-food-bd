@@ -20,11 +20,19 @@ import { CONCERN_DEFAULT_ENRICHMENTS_BY_SLUG } from '../data/skinConcerns';
 import { INGREDIENT_DEFAULT_ENRICHMENTS_BY_SLUG } from '../data/ingredientLibrary';
 import { queryClient } from '../lib/queryClient';
 import { queryKeys } from '../lib/queryKeys';
+import {
+  bumpCatalogMeta,
+  getCatalogMeta,
+  isLikelyCrawler,
+  isStaffLiveRoute,
+  isTimestampNewer,
+  loadStaticCatalogSnapshot,
+} from './catalogSnapshotClient';
 
 const TAXONOMIES_COLLECTION = 'taxonomies';
 const LOCAL_STORAGE_KEY = 'ksf_taxonomies_cache_v1';
 const LOCAL_STORAGE_TS_KEY = 'ksf_taxonomies_cache_v1_ts';
-const TAXONOMIES_CACHE_TTL_MS = 10 * 60 * 1000;
+const TAXONOMIES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const TAXONOMIES_MAX_DOCS = 250;
 
 enum OperationType {
@@ -848,11 +856,23 @@ class TaxonomyService {
     }
   }
 
-  private saveToLocalStorage(items: TaxonomyItem[]): void {
+  private snapshotHydrated = false;
+  private initPromise: Promise<TaxonomyItem[]> | null = null;
+
+  private getLocalTimestampMs(): number {
+    if (typeof window === 'undefined' || !window.localStorage) return 0;
+    try {
+      return Number(localStorage.getItem(LOCAL_STORAGE_TS_KEY) || '0');
+    } catch {
+      return 0;
+    }
+  }
+
+  private saveToLocalStorage(items: TaxonomyItem[], tsMs = Date.now()): void {
     if (typeof window === 'undefined') return;
     try {
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(items));
-      localStorage.setItem(LOCAL_STORAGE_TS_KEY, String(Date.now()));
+      localStorage.setItem(LOCAL_STORAGE_TS_KEY, String(tsMs));
     } catch (e) {
       console.warn('[TaxonomyService] Failed to save local cache:', e);
     }
@@ -893,12 +913,7 @@ class TaxonomyService {
 
   private initRealtimeSubscription(): void {
     if (typeof window === 'undefined') return;
-    if (this.isLocalCacheFresh()) {
-      this.isInitialized = true;
-      return;
-    }
-    // One-time bounded TTL-cached hydration instead of permanent onSnapshot + auto-seeding
-    void this.fetchTaxonomies(undefined, true);
+    void this.fetchTaxonomies(undefined, false);
   }
 
   private generateDefaultItemsWithIds(): TaxonomyItem[] {
@@ -911,41 +926,93 @@ class TaxonomyService {
   }
 
   public async fetchTaxonomies(type?: TaxonomyDimensionType, forceRefresh = false): Promise<TaxonomyItem[]> {
-    if (this.isInitialized && this.cache.length > 0 && !forceRefresh && this.isLocalCacheFresh()) {
+    if (!forceRefresh && this.snapshotHydrated && this.isInitialized && this.cache.length > 0 && this.isLocalCacheFresh()) {
       return type ? this.cache.filter((i) => i.type === type) : [...this.cache];
     }
 
-    try {
-      const collRef = collection(db, TAXONOMIES_COLLECTION);
-      const q = query(collRef, orderBy('displayOrder', 'asc'), limit(TAXONOMIES_MAX_DOCS));
-      const snapshot = await getDocs(q);
-      if (!snapshot.empty) {
-        const items: TaxonomyItem[] = snapshot.docs.map((d) =>
-          this.normalizeTaxonomyItem(d.data(), d.id)
-        );
-
-        items.sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
-
-        this.cache = items;
-        this.isInitialized = true;
-        this.saveToLocalStorage(items);
-        this.notifySubscribers();
-
-        return type ? items.filter((i) => i.type === type) : items;
-      } else {
-        // Fallback to default seeds in memory (explicit admin action triggers seeding)
-        const fallback = this.generateDefaultItemsWithIds();
-        this.cache = fallback;
-        this.isInitialized = true;
-        this.saveToLocalStorage(fallback);
-        this.notifySubscribers();
-        return type ? fallback.filter((i) => i.type === type) : fallback;
-      }
-    } catch (err) {
-      console.warn('[TaxonomyService] Fetch error, returning cached seeds:', err);
-      const fallback = this.cache.length > 0 ? this.cache : this.generateDefaultItemsWithIds();
-      return type ? fallback.filter((i) => i.type === type) : fallback;
+    if (this.initPromise && !forceRefresh) {
+      const items = await this.initPromise;
+      return type ? items.filter((i) => i.type === type) : [...items];
     }
+
+    const work = (async (): Promise<TaxonomyItem[]> => {
+      try {
+        // 1. Hydrate from build-time static snapshot first (0 Firestore reads)
+        if (!this.snapshotHydrated && typeof window !== 'undefined') {
+          this.snapshotHydrated = true;
+          const snapshot = await loadStaticCatalogSnapshot();
+          if (snapshot?.taxonomies && Array.isArray(snapshot.taxonomies) && snapshot.taxonomies.length > 0) {
+            const localTs = this.getLocalTimestampMs();
+            const localIso = localTs > 0 ? new Date(localTs).toISOString() : null;
+            if (this.cache.length === 0 || isTimestampNewer(snapshot.generatedAt, localIso)) {
+              const items = snapshot.taxonomies
+                .filter((item: any) => item && typeof item === 'object')
+                .map((item: any) => this.normalizeTaxonomyItem(item, item?.id));
+              items.sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
+              this.cache = items;
+              this.isInitialized = true;
+              this.saveToLocalStorage(items, Date.parse(snapshot.generatedAt) || Date.now());
+              this.notifySubscribers();
+            }
+          }
+        }
+
+        if (isLikelyCrawler()) {
+          if (this.cache.length === 0) {
+            this.cache = this.generateDefaultItemsWithIds();
+            this.isInitialized = true;
+          }
+          return this.cache;
+        }
+
+        // 2. Check catalog_meta version stamp before reading all taxonomies
+        if (!forceRefresh && !isStaffLiveRoute() && this.cache.length > 0) {
+          const meta = await getCatalogMeta();
+          const localTs = this.getLocalTimestampMs();
+          const localIso = localTs > 0 ? new Date(localTs).toISOString() : null;
+          if (this.isLocalCacheFresh() && !isTimestampNewer(meta?.taxonomiesUpdatedAt, localIso)) {
+            return this.cache;
+          }
+        }
+
+        // 3. One-time bounded query (uses indexed taxonomies.displayOrder)
+        const collRef = collection(db, TAXONOMIES_COLLECTION);
+        const q = query(collRef, orderBy('displayOrder', 'asc'), limit(TAXONOMIES_MAX_DOCS));
+        const snapshot = await getDocs(q);
+        if (!snapshot.empty) {
+          const items: TaxonomyItem[] = snapshot.docs.map((d) =>
+            this.normalizeTaxonomyItem(d.data(), d.id)
+          );
+
+          items.sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
+
+          this.cache = items;
+          this.isInitialized = true;
+          this.saveToLocalStorage(items);
+          this.notifySubscribers();
+
+          return items;
+        } else {
+          // Fallback to default seeds in memory (explicit admin action triggers seeding)
+          const fallback = this.generateDefaultItemsWithIds();
+          this.cache = fallback;
+          this.isInitialized = true;
+          this.saveToLocalStorage(fallback);
+          this.notifySubscribers();
+          return fallback;
+        }
+      } catch (err) {
+        console.warn('[TaxonomyService] Fetch error, returning cached seeds:', err);
+        const fallback = this.cache.length > 0 ? this.cache : this.generateDefaultItemsWithIds();
+        return fallback;
+      } finally {
+        this.initPromise = null;
+      }
+    })();
+
+    if (!forceRefresh) this.initPromise = work;
+    const result = await work;
+    return type ? result.filter((i) => i.type === type) : [...result];
   }
 
   public async ensureTaxonomyItemExists(type: TaxonomyDimensionType, name: string): Promise<void> {
@@ -1014,6 +1081,7 @@ class TaxonomyService {
       this.cache = [...this.cache, newItem].sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
       this.saveToLocalStorage(this.cache);
       this.notifySubscribers();
+      void bumpCatalogMeta(['taxonomiesUpdatedAt']);
 
       return newItem;
     } catch (error) {
@@ -1044,6 +1112,7 @@ class TaxonomyService {
       this.cache = this.cache.map((item) => (item.id === id ? { ...item, ...cleanUpdates } : item));
       this.saveToLocalStorage(this.cache);
       this.notifySubscribers();
+      void bumpCatalogMeta(['taxonomiesUpdatedAt']);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `${TAXONOMIES_COLLECTION}/${id}`);
       throw error;
@@ -1059,6 +1128,7 @@ class TaxonomyService {
       this.cache = this.cache.filter((item) => item.id !== id);
       this.saveToLocalStorage(this.cache);
       this.notifySubscribers();
+      void bumpCatalogMeta(['taxonomiesUpdatedAt']);
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `${TAXONOMIES_COLLECTION}/${id}`);
       throw error;
@@ -1123,6 +1193,7 @@ class TaxonomyService {
       }
 
       await batch.commit();
+      void bumpCatalogMeta(['taxonomiesUpdatedAt']);
       await this.fetchTaxonomies(undefined, true);
       return { createdCount: count };
     } catch (error) {

@@ -11,6 +11,14 @@ import {
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
+import {
+  bumpCatalogMeta,
+  getCatalogMeta,
+  isLikelyCrawler,
+  isStaffLiveRoute,
+  isTimestampNewer,
+  loadStaticCatalogSnapshot,
+} from './catalogSnapshotClient';
 
 const BUILT_IN_SLUG_SET = new Set(INITIAL_SKINCARE_GUIDES.map((g) => g.slug.toLowerCase()));
 
@@ -113,7 +121,8 @@ class ArticleService {
   private lastFetchedAt = 0;
   private fetchInFlight: Promise<void> | null = null;
   private static readonly ARTICLES_CACHE_KEY = 'ksf_articles_cache_v1';
-  private static readonly ARTICLES_CACHE_TTL_MS = 10 * 60 * 1000;
+  private static readonly ARTICLES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+  private snapshotHydrated = false;
   private publicSubscribers = new Set<(articles: SkincareGuide[]) => void>();
   private adminSubscribers = new Set<(articles: SkincareGuide[]) => void>();
 
@@ -186,6 +195,7 @@ class ArticleService {
     if (typeof window === 'undefined') return;
     if (
       !forceRefresh &&
+      this.snapshotHydrated &&
       this.lastFetchedAt > 0 &&
       Date.now() - this.lastFetchedAt < ArticleService.ARTICLES_CACHE_TTL_MS
     ) {
@@ -195,6 +205,50 @@ class ArticleService {
 
     this.fetchInFlight = (async () => {
       try {
+        if (!this.snapshotHydrated) {
+          this.snapshotHydrated = true;
+          const snapshot = await loadStaticCatalogSnapshot();
+          if (snapshot?.articles && Array.isArray(snapshot.articles) && snapshot.articles.length > 0) {
+            const localIso = this.lastFetchedAt > 0 ? new Date(this.lastFetchedAt).toISOString() : null;
+            if (this.remoteDocsMap.size === 0 || isTimestampNewer(snapshot.generatedAt, localIso)) {
+              const nextRemoteMap = new Map<string, SkincareGuide>();
+              for (const raw of snapshot.articles) {
+                if (!raw) continue;
+                const slugKey = String(raw.slug || raw.id || '').toLowerCase();
+                if (!slugKey) continue;
+                nextRemoteMap.set(slugKey, {
+                  ...(raw as SkincareGuide),
+                  id: raw.id || slugKey,
+                  slug: raw.slug || slugKey,
+                  status: raw.status === 'draft' ? 'draft' : 'published',
+                  isDeleted: Boolean(raw.isDeleted),
+                });
+              }
+              this.remoteDocsMap = nextRemoteMap;
+              this.rebuildCache();
+              this.isFirestoreSynced = true;
+              this.lastFetchedAt = Date.parse(snapshot.generatedAt) || Date.now();
+              this.saveLocalCache();
+              this.notifySubscribers();
+            }
+          }
+        }
+
+        if (isLikelyCrawler()) {
+          return;
+        }
+
+        if (!forceRefresh && !isStaffLiveRoute()) {
+          const meta = await getCatalogMeta();
+          const localIso = this.lastFetchedAt > 0 ? new Date(this.lastFetchedAt).toISOString() : null;
+          const isFresh =
+            this.lastFetchedAt > 0 &&
+            Date.now() - this.lastFetchedAt < ArticleService.ARTICLES_CACHE_TTL_MS;
+          if (isFresh && !isTimestampNewer(meta?.articlesUpdatedAt, localIso)) {
+            return;
+          }
+        }
+
         const q = query(
           collection(db, 'educational_articles'),
           orderBy('publishedDate', 'desc'),
@@ -353,7 +407,9 @@ class ArticleService {
       }
 
       this.rebuildCache();
+      this.saveLocalCache();
       this.notifySubscribers();
+      void bumpCatalogMeta(['articlesUpdatedAt']);
       if (cleanArticle.status === 'published' && !cleanArticle.isDeleted) {
         import('./indexNowService')
           .then(({ notifyIndexNowUrls }) => {
@@ -405,7 +461,9 @@ class ArticleService {
       }
 
       this.rebuildCache();
+      this.saveLocalCache();
       this.notifySubscribers();
+      void bumpCatalogMeta(['articlesUpdatedAt']);
     } catch (err: any) {
       console.error('[ArticleService] Failed to delete article:', err);
       handleFirestoreError(err, OperationType.DELETE, `educational_articles/${slugKey}`);

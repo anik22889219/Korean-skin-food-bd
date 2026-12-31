@@ -447,6 +447,8 @@ export const PosScan = React.memo(function PosScan({
   useEffect(() => {
     if (isRegisterManaged || !activeSessionId || activeSessionId.startsWith('pos-offline-')) return;
 
+    productService.enableRealtimeProductsListener();
+
     const nowIso = new Date().toISOString();
     const sessionRef = doc(db, 'pos_sessions', activeSessionId);
     updateDoc(sessionRef, {
@@ -455,12 +457,13 @@ export const PosScan = React.memo(function PosScan({
     }).catch(() => {});
 
     const heartbeatTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const timeIso = new Date().toISOString();
       updateDoc(sessionRef, {
         lastSeenAt: timeIso,
         updated_at: timeIso
       }).catch(() => {});
-    }, 15000);
+    }, 60000);
 
     const unsub = onSnapshot(sessionRef, (snap) => {
       if (!snap.exists()) {

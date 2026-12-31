@@ -5,6 +5,14 @@ import { auth, db, firebaseConfig } from './firebase';
 import { authFetch } from './apiClient';
 import { themeService } from './themeService';
 import {
+  bumpCatalogMeta,
+  getCatalogMeta,
+  isLikelyCrawler,
+  isStaffLiveRoute,
+  isTimestampNewer,
+  loadStaticCatalogSnapshot,
+} from './catalogSnapshotClient';
+import {
   GoogleBusinessLocationOption,
   GoogleBusinessProfileData,
   GoogleBusinessReview,
@@ -42,6 +50,8 @@ export const EMPTY_GOOGLE_BUSINESS_DATA: GoogleBusinessProfileData = {
 export const VERIFIED_GOOGLE_BUSINESS_DATA = EMPTY_GOOGLE_BUSINESS_DATA;
 
 const CACHE_KEY = 'ksf_google_business_profile_cache_v2';
+const CACHE_TS_KEY = 'ksf_google_business_profile_cache_v2_ts';
+const GMB_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const LEGACY_CACHE_KEY = 'ksf_google_business_profile_cache';
 
 const LEGACY_DUMMY_REVIEW_IDS = new Set([
@@ -239,14 +249,26 @@ if (typeof window !== 'undefined') {
   });
 }
 
-function saveProfileToCache(data: GoogleBusinessProfileData) {
+function saveProfileToCache(data: GoogleBusinessProfileData, ts = Date.now()) {
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(CACHE_KEY, JSON.stringify(data));
+      localStorage.setItem(CACHE_TS_KEY, String(ts));
     }
   } catch {
     // ignore
   }
+}
+
+function getProfileCacheTimestamp(): number {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      return Number(localStorage.getItem(CACHE_TS_KEY) || '0');
+    }
+  } catch {
+    // ignore
+  }
+  return 0;
 }
 
 export const googleBusinessService = {
@@ -884,6 +906,7 @@ export const googleBusinessService = {
 
     const clean = sanitizeGoogleBusinessProfile(json.data);
     saveProfileToCache(clean);
+    void bumpCatalogMeta(['gmbUpdatedAt']);
     try {
       await themeService.syncStoreLocationAcrossThemes({
         address: clean.address,
@@ -926,6 +949,7 @@ export const googleBusinessService = {
     if (db) {
       try {
         await setDoc(doc(db, 'settings', 'google_business_profile'), EMPTY_GOOGLE_BUSINESS_DATA, { merge: true });
+        void bumpCatalogMeta(['gmbUpdatedAt']);
       } catch {}
     }
 
@@ -934,9 +958,41 @@ export const googleBusinessService = {
 
   /**
    * Fetch current Google Business reviews and profile data.
-   * Reads from server API or Firestore directly, strictly stripping any legacy dummy reviews.
+   * Hydrates from build-time snapshot & 6h localStorage cache before calling API/Firestore.
    */
-  async getProfile(): Promise<GoogleBusinessProfileData> {
+  async getProfile(forceRefresh = false): Promise<GoogleBusinessProfileData> {
+    if (!forceRefresh && typeof window !== 'undefined') {
+      const snapshot = await loadStaticCatalogSnapshot();
+      let localTs = getProfileCacheTimestamp();
+      if (snapshot?.googleBusinessProfile && typeof snapshot.googleBusinessProfile === 'object') {
+        const localIso = localTs > 0 ? new Date(localTs).toISOString() : null;
+        if (localTs === 0 || isTimestampNewer(snapshot.generatedAt, localIso)) {
+          const clean = sanitizeGoogleBusinessProfile(
+            snapshot.googleBusinessProfile as Partial<GoogleBusinessProfileData>
+          );
+          localTs = Date.parse(snapshot.generatedAt) || Date.now();
+          saveProfileToCache(clean, localTs);
+        }
+      }
+
+      if (isLikelyCrawler()) {
+        return this.getProfileData();
+      }
+
+      const meta = await getCatalogMeta();
+      const localIso = localTs > 0 ? new Date(localTs).toISOString() : null;
+      const isFresh = localTs > 0 && Date.now() - localTs < GMB_CACHE_TTL_MS;
+      const hasSnap = Boolean(snapshot && 'googleBusinessProfile' in snapshot);
+      const needsFetch =
+        isStaffLiveRoute() ||
+        (!hasSnap && !isFresh) ||
+        isTimestampNewer(meta?.gmbUpdatedAt, localIso);
+
+      if (!needsFetch) {
+        return this.getProfileData();
+      }
+    }
+
     try {
       const response = await fetch('/api/google-business/reviews');
       const contentType = response.headers.get('content-type') || '';
@@ -960,6 +1016,7 @@ export const googleBusinessService = {
           saveProfileToCache(clean);
           return clean;
         }
+        saveProfileToCache(this.getProfileData());
       }
     } catch {
       // ignore
@@ -1036,6 +1093,7 @@ export const googleBusinessService = {
   clearCache() {
     try {
       localStorage.removeItem(CACHE_KEY);
+      localStorage.removeItem(CACHE_TS_KEY);
       localStorage.removeItem(LEGACY_CACHE_KEY);
     } catch {
       // ignore

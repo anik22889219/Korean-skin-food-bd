@@ -7,6 +7,7 @@ import {
 } from '../types';
 import { auth, db, handleFirestoreError, OperationType, sanitizeForFirestore } from './firebase';
 import { authFetch } from './apiClient';
+import { bumpCatalogMeta } from './catalogSnapshotClient';
 import {
   collection,
   doc,
@@ -523,6 +524,7 @@ async function createAdminWholesaleOrderDirect(
     ).catch(() => {});
   }
 
+  void bumpCatalogMeta(['productsUpdatedAt']);
   return wholesaleOrderDoc as WholesaleOrder;
 }
 
@@ -1218,6 +1220,7 @@ export const wholesaleOrderService = {
         updates.cancelledAt = nowIso;
         updates.cancelledBy = staffActor;
         if (notes) updates.cancelReason = notes;
+        void bumpCatalogMeta(['productsUpdatedAt']);
       }
 
       // If confirming/processing a wholesaler self-submitted pending order, deduct stock & sync ledger once
@@ -1270,6 +1273,7 @@ export const wholesaleOrderService = {
           }
           updates.ledgerSynced = true;
         }
+        void bumpCatalogMeta(['productsUpdatedAt']);
       }
     }
 

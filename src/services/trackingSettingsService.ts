@@ -1,6 +1,14 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, auth } from './firebase';
 import { authFetch } from './apiClient';
+import {
+  bumpCatalogMeta,
+  getCatalogMeta,
+  isLikelyCrawler,
+  isStaffLiveRoute,
+  isTimestampNewer,
+  loadStaticCatalogSnapshot,
+} from './catalogSnapshotClient';
 
 export interface TrackingSettings {
   gtm: {
@@ -35,7 +43,7 @@ export interface TrackingSettings {
 
 const SETTINGS_STORAGE_KEY = 'ksf_tracking_settings_cache_v2';
 const SETTINGS_STORAGE_TS_KEY = 'ksf_tracking_settings_cache_v2_ts';
-const SETTINGS_CACHE_TTL_MS = 15 * 60 * 1000;
+const SETTINGS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 export const DEFAULT_TRACKING_SETTINGS: TrackingSettings = {
   gtm: {
@@ -147,13 +155,22 @@ class TrackingSettingsService {
     }
   }
 
-  private saveToLocalStorage(settings: TrackingSettings) {
+  private saveToLocalStorage(settings: TrackingSettings, ts = Date.now()) {
     if (typeof window === 'undefined' || !window.localStorage) return;
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
-      localStorage.setItem(SETTINGS_STORAGE_TS_KEY, String(Date.now()));
+      localStorage.setItem(SETTINGS_STORAGE_TS_KEY, String(ts));
     } catch {
       // ignore
+    }
+  }
+
+  private getLocalCacheTimestamp(): number {
+    if (typeof window === 'undefined' || !window.localStorage) return 0;
+    try {
+      return Number(localStorage.getItem(SETTINGS_STORAGE_TS_KEY) || '0');
+    } catch {
+      return 0;
     }
   }
 
@@ -203,13 +220,37 @@ class TrackingSettingsService {
 
   public async initFirestoreListener(forceRefresh = false): Promise<void> {
     if (typeof window === 'undefined') return;
-    if (!forceRefresh && (this.hasHydrated || this.isLocalCacheFresh())) {
-      this.hasHydrated = true;
-      return;
-    }
+    if (!forceRefresh && this.hasHydrated) return;
     this.hasHydrated = true;
 
     try {
+      const snapshot = await loadStaticCatalogSnapshot();
+      let localTs = this.getLocalCacheTimestamp();
+      if (snapshot?.trackingSettings && typeof snapshot.trackingSettings === 'object') {
+        const localIso = localTs > 0 ? new Date(localTs).toISOString() : null;
+        if (!this.isLocalCacheFresh() || isTimestampNewer(snapshot.generatedAt, localIso)) {
+          const merged = this.mergeWithDefaults(snapshot.trackingSettings as Partial<TrackingSettings>);
+          this.currentSettings = merged;
+          localTs = Date.parse(snapshot.generatedAt) || Date.now();
+          this.saveToLocalStorage(merged, localTs);
+          this.notifyListeners();
+        }
+      }
+
+      if (isLikelyCrawler()) return;
+
+      if (!forceRefresh) {
+        const meta = await getCatalogMeta();
+        const localIso = localTs > 0 ? new Date(localTs).toISOString() : null;
+        const isFresh = localTs > 0 && Date.now() - localTs < SETTINGS_CACHE_TTL_MS;
+        const hasSnap = Boolean(snapshot?.trackingSettings);
+        const needsFetch =
+          isStaffLiveRoute() ||
+          (!hasSnap && !isFresh) ||
+          isTimestampNewer(meta?.trackingUpdatedAt, localIso);
+        if (!needsFetch) return;
+      }
+
       const snap = await getDoc(doc(db, 'settings', 'tracking'));
       if (snap.exists()) {
         const merged = this.mergeWithDefaults(snap.data() as Partial<TrackingSettings>);
@@ -279,6 +320,7 @@ class TrackingSettingsService {
       this.currentSettings = merged;
       this.saveToLocalStorage(merged);
       this.notifyListeners();
+      void bumpCatalogMeta(['trackingUpdatedAt']);
 
       // Notify the server runtime proxy to update its CAPI credentials immediately
       if (auth.currentUser) {

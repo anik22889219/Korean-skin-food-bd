@@ -219,17 +219,24 @@ export const AdminOrders: React.FC = () => {
     }
   };
 
-  // Auto-refresh interval and initial load
+  // Reactive subscription to orders (replaces 1s polling & avoids eagerly activating stock_movements listener)
   useEffect(() => {
-    const loadData = () => {
-      setOrders([...posService.getOrders()]);
+    const unsub = posService.subscribe((updatedOrders) => {
+      setOrders([...updatedOrders]);
+    });
+    return () => unsub();
+  }, []);
+
+  // Load stock movements only when the Movements tab is actually opened
+  useEffect(() => {
+    if (activeTab !== 'movements') return;
+    const loadMovements = () => {
       setMovements([...productService.getStockMovements()]);
     };
-
-    loadData();
-    const interval = setInterval(loadData, 1000);
+    loadMovements();
+    const interval = setInterval(loadMovements, 10000);
     return () => clearInterval(interval);
-  }, []);
+  }, [activeTab]);
 
   // Keep active fulfillment order updated from latest cache
   useEffect(() => {

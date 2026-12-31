@@ -10,6 +10,7 @@ import {
   query, 
   where, 
   orderBy, 
+  limit,
   Unsubscribe 
 } from 'firebase/firestore';
 import { PosSession } from '../types';
@@ -76,12 +77,16 @@ export const posDiscoveryService = {
   },
 
   /**
-   * Listen to all currently open/active POS registers in real-time.
+   * Listen to currently open/active POS registers in real-time (bounded & indexed).
    */
   subscribeToActiveRegisters(callback: (registers: ActiveRegisterInfo[]) => void): Unsubscribe {
-    const sessionsCol = collection(db, 'pos_sessions');
+    const sessionsQuery = query(
+      collection(db, 'pos_sessions'),
+      where('status', 'in', ['active', 'open']),
+      limit(25)
+    );
     
-    return onSnapshot(sessionsCol, (snapshot) => {
+    return onSnapshot(sessionsQuery, (snapshot) => {
       const registers: ActiveRegisterInfo[] = [];
       const now = Date.now();
       const MAX_STALE_MS = 10 * 60 * 1000; // 10 minutes max stale age

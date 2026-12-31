@@ -1,11 +1,14 @@
-import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
+import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
 import { db } from './firebase';
 import { ProductReview } from '../types';
 import { cloudinaryService } from './cloudinaryService';
 import { authFetch } from './apiClient';
 import { auth } from './firebase';
+import { isLikelyCrawler } from './catalogSnapshotClient';
 
 let reviewsCache: ProductReview[] = [];
+const REVIEW_FETCH_TTL_MS = 5 * 60 * 1000;
+const reviewFetchedAtByKey = new Map<string, number>();
 
 const sortByLatest = (list: ProductReview[]) =>
   [...list].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -22,41 +25,28 @@ export const reviewService = {
     });
   },
 
-  // Subscribe to approved product reviews (+ user's own pending/rejected reviews if signed in)
+  // Load approved product reviews (+ user's own pending/rejected reviews if signed in)
+  // Uses a 5-min per-product TTL cache + one-time getDocs instead of permanent onSnapshot streams
   subscribeReviews(
     productId: string,
     callback: (reviews: ProductReview[]) => void,
     currentUserId?: string
   ) {
+    let cancelled = false;
     callback(this.getProductReviews(productId, currentUserId));
 
-    let approvedList: ProductReview[] = [];
-    let ownList: ProductReview[] = [];
+    if (!productId || isLikelyCrawler()) {
+      return () => {};
+    }
 
-    const emitMerged = () => {
-      const mergedMap = new Map<string, ProductReview>();
-      for (const r of approvedList) {
-        if (!r.status || r.status === 'approved') {
-          mergedMap.set(r.id, r);
-        }
-      }
-      if (currentUserId) {
-        for (const r of ownList) {
-          if (r.userId === currentUserId) {
-            mergedMap.set(r.id, r);
-          }
-        }
-      }
+    const cacheKey = `${productId}::${currentUserId || 'anon'}`;
+    const lastFetched = reviewFetchedAtByKey.get(cacheKey) || 0;
+    if (lastFetched > 0 && Date.now() - lastFetched < REVIEW_FETCH_TTL_MS) {
+      return () => {};
+    }
 
-      const merged = sortByLatest(Array.from(mergedMap.values()));
-      reviewsCache = sortByLatest([
-        ...reviewsCache.filter((r) => r.productId !== productId),
-        ...merged,
-      ]);
-      callback(merged);
-    };
+    reviewFetchedAtByKey.set(cacheKey, Date.now());
 
-    // Approved reviews query (bounded and matched by composite index)
     const approvedQuery = query(
       collection(db, 'product_reviews'),
       where('productId', '==', productId),
@@ -65,50 +55,64 @@ export const reviewService = {
       limit(30)
     );
 
-    const unsubApproved = onSnapshot(
-      approvedQuery,
-      (snapshot) => {
-        const loaded: ProductReview[] = [];
-        snapshot.forEach((docSnap) => {
-          loaded.push({ id: docSnap.id, ...docSnap.data() } as ProductReview);
+    const ownQuery = currentUserId
+      ? query(
+          collection(db, 'product_reviews'),
+          where('productId', '==', productId),
+          where('userId', '==', currentUserId),
+          orderBy('createdAt', 'desc'),
+          limit(30)
+        )
+      : null;
+
+    void Promise.all([
+      getDocs(approvedQuery).catch((err) => {
+        console.warn('[ReviewService] Approved reviews fetch warning:', err?.message || err);
+        return null;
+      }),
+      ownQuery
+        ? getDocs(ownQuery).catch((err) => {
+            console.warn('[ReviewService] Own reviews fetch warning:', err?.message || err);
+            return null;
+          })
+        : Promise.resolve(null),
+    ]).then(([approvedSnap, ownSnap]) => {
+      if (cancelled) return;
+      const mergedMap = new Map<string, ProductReview>();
+
+      if (approvedSnap) {
+        approvedSnap.forEach((docSnap) => {
+          const data = { id: docSnap.id, ...docSnap.data() } as ProductReview;
+          if (!data.status || data.status === 'approved') {
+            mergedMap.set(data.id, data);
+          }
         });
-        approvedList = loaded;
-        emitMerged();
-      },
-      (err) => {
-        console.warn('[ReviewService] Approved reviews snapshot warning:', err?.message || err);
+      }
+
+      if (ownSnap && currentUserId) {
+        ownSnap.forEach((docSnap) => {
+          const data = { id: docSnap.id, ...docSnap.data() } as ProductReview;
+          if (data.userId === currentUserId) {
+            mergedMap.set(data.id, data);
+          }
+        });
+      }
+
+      if (approvedSnap || ownSnap) {
+        const merged = sortByLatest(Array.from(mergedMap.values()));
+        reviewsCache = sortByLatest([
+          ...reviewsCache.filter((r) => r.productId !== productId),
+          ...merged,
+        ]);
+        callback(merged);
+      } else {
+        reviewFetchedAtByKey.delete(cacheKey);
         callback(this.getProductReviews(productId, currentUserId));
       }
-    );
-
-    let unsubOwn: (() => void) | null = null;
-    if (currentUserId) {
-      const ownQuery = query(
-        collection(db, 'product_reviews'),
-        where('productId', '==', productId),
-        where('userId', '==', currentUserId),
-        orderBy('createdAt', 'desc'),
-        limit(30)
-      );
-      unsubOwn = onSnapshot(
-        ownQuery,
-        (snapshot) => {
-          const loaded: ProductReview[] = [];
-          snapshot.forEach((docSnap) => {
-            loaded.push({ id: docSnap.id, ...docSnap.data() } as ProductReview);
-          });
-          ownList = loaded;
-          emitMerged();
-        },
-        (err) => {
-          console.warn('[ReviewService] Own reviews snapshot warning:', err?.message || err);
-        }
-      );
-    }
+    });
 
     return () => {
-      unsubApproved();
-      if (unsubOwn) unsubOwn();
+      cancelled = true;
     };
   },
 
@@ -164,6 +168,11 @@ export const reviewService = {
 
     const created: ProductReview = json.review;
     reviewsCache = sortByLatest([created, ...reviewsCache.filter((r) => r.id !== created.id)]);
+    for (const key of Array.from(reviewFetchedAtByKey.keys())) {
+      if (key.startsWith(`${reviewData.productId}::`)) {
+        reviewFetchedAtByKey.delete(key);
+      }
+    }
 
     return {
       review: created,

@@ -20,6 +20,15 @@
             "value": "public, max-age=300, s-maxage=600"
           }
         ]
+      },
+      {
+        "source": "/catalog-snapshot.json",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=120, s-maxage=300"
+          }
+        ]
       }
     ],
     "rewrites": [

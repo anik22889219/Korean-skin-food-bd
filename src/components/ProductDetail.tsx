@@ -9,7 +9,7 @@ import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useWholesaleCart } from '../context/WholesaleCartContext';
 import { db } from '../services/firebase';
-import { collection, query, onSnapshot, where } from 'firebase/firestore';
+import { collection, query, getDocs, where, orderBy, limit } from 'firebase/firestore';
 import { fetchSiteSettings, formatWhatsAppNumber } from '../services/chatbotService';
 import { analytics } from '../services/analyticsService';
 import { themeService, DEFAULT_GLOBAL_THEME, DEFAULT_PAGES_THEME } from '../services/themeService';
@@ -516,21 +516,38 @@ export const ProductDetail: React.FC = () => {
       return;
     }
 
-    // Query Firestore orders belonging to current logged-in user
-    const q = query(collection(db, 'orders'), where('customer_uid', '==', user.uid));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const ords: Order[] = [];
-      snapshot.forEach(docSnap => {
-        ords.push({ id: docSnap.id, ...docSnap.data() } as Order);
-      });
-      checkOrdersForProduct(ords);
-    }, (err) => {
-      // Fallback check using posService local cache
-      const localOrders = posService.getOrders();
-      checkOrdersForProduct(localOrders);
-    });
+    if (isAdmin) {
+      // Admins already receive verified purchaser privilege; skip Firestore query
+      setIsVerifiedPurchaser(true);
+      return;
+    }
 
-    return () => unsubscribe();
+    let cancelled = false;
+    // One-time bounded query using existing composite index (customer_uid ASC, createdAt DESC)
+    const q = query(
+      collection(db, 'orders'),
+      where('customer_uid', '==', user.uid),
+      orderBy('createdAt', 'desc'),
+      limit(25)
+    );
+    getDocs(q)
+      .then((snapshot) => {
+        if (cancelled) return;
+        const ords: Order[] = [];
+        snapshot.forEach((docSnap) => {
+          ords.push({ id: docSnap.id, ...docSnap.data() } as Order);
+        });
+        checkOrdersForProduct(ords);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        const localOrders = posService.getOrders();
+        checkOrdersForProduct(localOrders);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [user, product, profile?.phone, isAdmin]);
 
   // Handle Photo Attachment

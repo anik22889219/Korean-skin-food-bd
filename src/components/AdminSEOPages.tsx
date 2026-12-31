@@ -155,6 +155,7 @@ export const AdminSEOPages: React.FC = () => {
 
   // Subscriptions to products, guides, seo_pages
   useEffect(() => {
+    pageSeoService.refreshAllForAdmin();
     const unsubProducts = productService.subscribe((prods) => {
       if (prods.length > 0) setProducts(prods);
     });

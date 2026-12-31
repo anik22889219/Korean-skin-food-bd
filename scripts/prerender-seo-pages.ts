@@ -173,8 +173,6 @@ async function fetchPublicCollectionViaRest(collectionName: string, maxPages = 3
     for (let attempt = 0; attempt < 3; attempt++) {
       const qs = new URLSearchParams({ pageSize: '300' });
       if (pageToken) qs.set('pageToken', pageToken);
-      const fields = collectionName === 'products' ? PRODUCT_SEO_FIELDS : collectionName === 'seo_pages' ? SEO_OVERRIDE_FIELDS : [];
-      for (const field of fields) qs.append('mask.fieldPaths', field);
       try {
         const res = await fetch(`${baseEndpoint}?${qs.toString()}`, {
           signal: AbortSignal.timeout(20000),
@@ -229,6 +227,10 @@ async function fetchPublicCollections(): Promise<{
   articles: any[];
   seoPages: any[];
   brands: any[];
+  taxonomies: any[];
+  youtubeShorts: any[];
+  siteSettings: any[];
+  settings: any[];
 }> {
   const sdkConfig = {
     ...(firebaseConfigJson as Record<string, any>),
@@ -274,13 +276,18 @@ async function fetchPublicCollections(): Promise<{
   };
 
   try {
-    const [products, articles, seoPages, brands] = await Promise.all([
-      safeFetch('products'),
-      safeFetch('educational_articles'),
-      safeFetch('seo_pages'),
-      safeFetch('brands'),
-    ]);
-    return { products, articles, seoPages, brands };
+    const [products, articles, seoPages, brands, taxonomies, youtubeShorts, siteSettings, settings] =
+      await Promise.all([
+        safeFetch('products'),
+        safeFetch('educational_articles'),
+        safeFetch('seo_pages'),
+        safeFetch('brands'),
+        safeFetch('taxonomies'),
+        safeFetch('youtube_shorts'),
+        safeFetch('site_settings'),
+        safeFetch('settings'),
+      ]);
+    return { products, articles, seoPages, brands, taxonomies, youtubeShorts, siteSettings, settings };
   } finally {
     if (db) {
       await terminate(db).catch(() => {});
@@ -289,6 +296,70 @@ async function fetchPublicCollections(): Promise<{
       await deleteApp(app).catch(() => {});
     }
   }
+}
+
+const SAFE_PUBLIC_SETTING_KEYS = new Set([
+  'containerId',
+  'measurementId',
+  'pixelId',
+  'appId',
+  'apiVersion',
+  'testEventCode',
+]);
+
+function stripSensitiveFields(val: any): any {
+  if (val === null || val === undefined) return val;
+  if (Array.isArray(val)) return val.map(stripSensitiveFields);
+  if (typeof val !== 'object') {
+    if (typeof val === 'string' && val.startsWith('data:') && val.length > 2048) {
+      return '';
+    }
+    return val;
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (/token|secret|password|key/i.test(k) && !SAFE_PUBLIC_SETTING_KEYS.has(k)) {
+      continue;
+    }
+    if (/^oauth/i.test(k)) {
+      continue;
+    }
+    out[k] = stripSensitiveFields(v);
+  }
+  return out;
+}
+
+function sanitizeTrackingSettingsForSnapshot(raw: any): Record<string, any> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const cleaned = stripSensitiveFields(raw);
+  if (cleaned.metaCapi && typeof cleaned.metaCapi === 'object') {
+    cleaned.metaCapi = {
+      ...cleaned.metaCapi,
+      accessToken: '',
+    };
+  }
+  return cleaned;
+}
+
+function sanitizeGmbForSnapshot(raw: any): Record<string, any> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  return stripSensitiveFields(raw);
+}
+
+function sanitizeDocForSnapshot(docObj: any): any {
+  if (!docObj || typeof docObj !== 'object') return docObj;
+  if (Array.isArray(docObj)) return docObj.map(sanitizeDocForSnapshot);
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(docObj)) {
+    if (typeof v === 'string' && v.startsWith('data:') && v.length > 2048) {
+      out[k] = '';
+    } else if (v && typeof v === 'object') {
+      out[k] = sanitizeDocForSnapshot(v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
 }
 
 /**
@@ -482,16 +553,33 @@ async function main() {
   let liveArticles: any[] = [];
   let liveSeoPages: any[] = [];
   let liveBrands: any[] = [];
+  let liveTaxonomies: any[] = [];
+  let liveYoutubeShorts: any[] = [];
+  let liveSiteSettings: any[] = [];
+  let liveSettings: any[] = [];
 
   try {
     const liveData = await fetchPublicCollections().catch((e) => {
       console.warn('[Prerender SEO] Firestore fetch skipped (offline/sandbox):', e?.message || e);
-      return { products: [], articles: [], seoPages: [], brands: [] };
+      return {
+        products: [],
+        articles: [],
+        seoPages: [],
+        brands: [],
+        taxonomies: [],
+        youtubeShorts: [],
+        siteSettings: [],
+        settings: [],
+      };
     });
     liveProducts = liveData.products;
     liveArticles = liveData.articles;
     liveSeoPages = liveData.seoPages;
     liveBrands = liveData.brands;
+    liveTaxonomies = liveData.taxonomies;
+    liveYoutubeShorts = liveData.youtubeShorts;
+    liveSiteSettings = liveData.siteSettings;
+    liveSettings = liveData.settings;
   } catch (err: any) {
     console.warn('[Prerender SEO] Firestore fetch skipped (offline/sandbox):', err?.message || err);
   }
@@ -969,6 +1057,63 @@ async function main() {
       .join('\n');
     const sitemapXml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${xmlItems}\n</urlset>\n`;
     fs.writeFileSync(path.join(distDir, 'sitemap.xml'), sitemapXml, 'utf-8');
+
+    // 8. Emit sanitized build-time static storefront snapshot (0 Firestore reads for visitors & crawlers)
+    const siteSettingsMap = new Map<string, any>();
+    for (const docItem of liveSiteSettings) {
+      if (docItem?.id) siteSettingsMap.set(String(docItem.id), docItem);
+    }
+    const settingsMap = new Map<string, any>();
+    for (const docItem of liveSettings) {
+      if (docItem?.id) settingsMap.set(String(docItem.id), docItem);
+    }
+
+    const publicShorts = liveYoutubeShorts.filter(
+      (s: any) => s && s.isVisible !== false && s.privacyStatus !== 'private'
+    );
+
+    const snapshotPayload = {
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      products: liveProducts.map(sanitizeDocForSnapshot),
+      taxonomies: liveTaxonomies.map(sanitizeDocForSnapshot),
+      seoPages: liveSeoPages.map(sanitizeDocForSnapshot),
+      articles: liveArticles.map(sanitizeDocForSnapshot),
+      youtubeShorts: publicShorts.map(sanitizeDocForSnapshot),
+      youtubeShortsSettings: settingsMap.has('youtube_shorts_display')
+        ? sanitizeDocForSnapshot(settingsMap.get('youtube_shorts_display'))
+        : null,
+      themes: {
+        home: siteSettingsMap.has('theme_home')
+          ? sanitizeDocForSnapshot(siteSettingsMap.get('theme_home'))
+          : null,
+        global: siteSettingsMap.has('theme_global')
+          ? sanitizeDocForSnapshot(siteSettingsMap.get('theme_global'))
+          : null,
+        shop: siteSettingsMap.has('theme_shop')
+          ? sanitizeDocForSnapshot(siteSettingsMap.get('theme_shop'))
+          : null,
+        pages: siteSettingsMap.has('theme_pages')
+          ? sanitizeDocForSnapshot(siteSettingsMap.get('theme_pages'))
+          : null,
+      },
+      deliveryMapSummary: siteSettingsMap.has('delivery_map_summary')
+        ? sanitizeDocForSnapshot(siteSettingsMap.get('delivery_map_summary'))
+        : null,
+      trackingSettings: settingsMap.has('tracking')
+        ? sanitizeTrackingSettingsForSnapshot(settingsMap.get('tracking'))
+        : null,
+      googleBusinessProfile: settingsMap.has('google_business_profile')
+        ? sanitizeGmbForSnapshot(settingsMap.get('google_business_profile'))
+        : null,
+    };
+
+    const snapshotPath = path.join(distDir, 'catalog-snapshot.json');
+    const snapshotJson = JSON.stringify(snapshotPayload);
+    fs.writeFileSync(snapshotPath, snapshotJson, 'utf-8');
+    console.log(
+      `[Prerender SEO] Wrote dist/catalog-snapshot.json (${(Buffer.byteLength(snapshotJson, 'utf-8') / 1024).toFixed(1)} kB)`
+    );
   }
 
   console.log(

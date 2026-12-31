@@ -2,12 +2,21 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
   setDoc,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, sanitizeForFirestore } from './firebase';
+import {
+  bumpCatalogMeta,
+  getCatalogMeta,
+  isLikelyCrawler,
+  isStaffLiveRoute,
+  isTimestampNewer,
+  loadStaticCatalogSnapshot,
+} from './catalogSnapshotClient';
 import {
   PageSeoConfig,
   PageSeoFaqItem,
@@ -55,12 +64,15 @@ export interface DiscoveredWebsitePage {
 }
 
 const SEO_CACHE_KEY = 'ksf_seo_pages_cache_v1';
-const SEO_CACHE_TTL_MS = 10 * 60 * 1000;
+const SEO_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 let pagesCache: PageSeoConfig[] = [];
 const subscribers = new Set<(pages: PageSeoConfig[]) => void>();
 let fetchInFlight: Promise<PageSeoConfig[]> | null = null;
 let lastFetchedAt = 0;
+let snapshotHydratedSeo = false;
+let seoNeedsSingleDocCheck = false;
+const fetchedSinglePaths = new Set<string>();
 
 function loadSeoLocalCache() {
   if (typeof window === 'undefined' || !window.localStorage) return;
@@ -98,15 +110,102 @@ function notifySubscribers() {
   });
 }
 
+function fetchSinglePathSeo(pathStr: string): void {
+  if (typeof window === 'undefined' || isLikelyCrawler()) return;
+  const normalizedPath = normalizeSeoPath(pathStr);
+  const docId = encodeSeoPageDocId(normalizedPath);
+  if (fetchedSinglePaths.has(docId)) return;
+  fetchedSinglePaths.add(docId);
+
+  void getDoc(doc(db, 'seo_pages', docId))
+    .then((snap) => {
+      if (snap.exists()) {
+        const data = snap.data() as PageSeoConfig;
+        if (data && data.path) {
+          const normalizedItem: PageSeoConfig = {
+            ...data,
+            id: snap.id || data.id,
+            path: normalizeSeoPath(data.path),
+          };
+          pagesCache = [...pagesCache.filter((p) => p.id !== normalizedItem.id), normalizedItem];
+          saveSeoLocalCache(pagesCache);
+          notifySubscribers();
+        }
+      }
+    })
+    .catch(() => {
+      // ignore non-fatal single-doc lookup errors
+    });
+}
+
 function ensureLoaded(forceRefresh = false): void {
   if (typeof window === 'undefined') return;
-  if (!forceRefresh && lastFetchedAt > 0 && Date.now() - lastFetchedAt < SEO_CACHE_TTL_MS) {
+  const isFreshLocal =
+    !forceRefresh &&
+    snapshotHydratedSeo &&
+    lastFetchedAt > 0 &&
+    Date.now() - lastFetchedAt < SEO_CACHE_TTL_MS;
+  if (isFreshLocal && !isStaffLiveRoute()) {
     return;
   }
   if (fetchInFlight && !forceRefresh) return;
 
   fetchInFlight = (async () => {
     try {
+      // 1. Hydrate from build-time static snapshot first (0 Firestore reads)
+      if (!snapshotHydratedSeo) {
+        snapshotHydratedSeo = true;
+        const snapshot = await loadStaticCatalogSnapshot();
+        if (snapshot?.seoPages && Array.isArray(snapshot.seoPages) && snapshot.seoPages.length > 0) {
+          const localIso = lastFetchedAt > 0 ? new Date(lastFetchedAt).toISOString() : null;
+          if (pagesCache.length === 0 || isTimestampNewer(snapshot.generatedAt, localIso)) {
+            const snapItems: PageSeoConfig[] = [];
+            for (const raw of snapshot.seoPages) {
+              if (raw && raw.path) {
+                snapItems.push({
+                  ...(raw as PageSeoConfig),
+                  id: raw.id || encodeSeoPageDocId(normalizeSeoPath(raw.path)),
+                  path: normalizeSeoPath(raw.path),
+                });
+              }
+            }
+            pagesCache = snapItems;
+            lastFetchedAt = Date.parse(snapshot.generatedAt) || Date.now();
+            saveSeoLocalCache(snapItems);
+            notifySubscribers();
+          }
+        }
+      }
+
+      if (isLikelyCrawler()) {
+        return pagesCache;
+      }
+
+      // 2. Public routes: check catalog_meta instead of downloading all 107 seo_pages
+      if (!forceRefresh && !isStaffLiveRoute()) {
+        const meta = await getCatalogMeta();
+        const localIso = lastFetchedAt > 0 ? new Date(lastFetchedAt).toISOString() : null;
+        if (pagesCache.length > 0 && !isTimestampNewer(meta?.seoPagesUpdatedAt, localIso)) {
+          return pagesCache;
+        }
+        // Even if meta says seo_pages changed, avoid full 107-doc list on public pages;
+        // fetch only the currently requested path's single doc in getForPath().
+        if (pagesCache.length > 0) {
+          seoNeedsSingleDocCheck = true;
+          if (typeof window !== 'undefined') {
+            fetchSinglePathSeo(`${window.location.pathname}${window.location.search || ''}`);
+          }
+          return pagesCache;
+        }
+        // No snapshot & no local cache: mark single-doc mode rather than full list
+        seoNeedsSingleDocCheck = true;
+        if (typeof window !== 'undefined') {
+          fetchSinglePathSeo(`${window.location.pathname}${window.location.search || ''}`);
+        }
+        return pagesCache;
+      }
+
+      // 3. Admin / explicit forceRefresh: load bounded full collection
       const snapshot = await getDocs(query(collection(db, 'seo_pages'), limit(200)));
       const items: PageSeoConfig[] = [];
       snapshot.forEach((docSnap) => {
@@ -121,6 +220,7 @@ function ensureLoaded(forceRefresh = false): void {
       });
       pagesCache = items;
       lastFetchedAt = Date.now();
+      seoNeedsSingleDocCheck = false;
       saveSeoLocalCache(items);
       notifySubscribers();
       return items;
@@ -146,6 +246,10 @@ export const pageSeoService = {
     return pagesCache;
   },
 
+  refreshAllForAdmin(): void {
+    ensureLoaded(true);
+  },
+
   subscribe(callback: (pages: PageSeoConfig[]) => void): () => void {
     ensureLoaded();
     subscribers.add(callback);
@@ -158,6 +262,11 @@ export const pageSeoService = {
   getForPath(pathWithQuery?: string, pathnameFallback?: string): PageSeoConfig | null {
     ensureLoaded();
     if (!pathWithQuery && !pathnameFallback) return null;
+
+    if (seoNeedsSingleDocCheck && !isStaffLiveRoute()) {
+      if (pathWithQuery) fetchSinglePathSeo(pathWithQuery);
+      else if (pathnameFallback) fetchSinglePathSeo(pathnameFallback);
+    }
 
     if (pathWithQuery) {
       const normalizedFull = normalizeSeoPath(pathWithQuery);
@@ -222,6 +331,7 @@ export const pageSeoService = {
       lastFetchedAt = Date.now();
       saveSeoLocalCache(pagesCache);
       notifySubscribers();
+      void bumpCatalogMeta(['seoPagesUpdatedAt']);
       if (!sanitized.noindex && !sanitized.path.startsWith('/admin')) {
         import('./indexNowService')
           .then(({ notifyIndexNowUrls }) => {
@@ -243,6 +353,7 @@ export const pageSeoService = {
       lastFetchedAt = Date.now();
       saveSeoLocalCache(pagesCache);
       notifySubscribers();
+      void bumpCatalogMeta(['seoPagesUpdatedAt']);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `seo_pages/${id}`);
       throw err;

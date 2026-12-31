@@ -491,8 +491,13 @@ export const StoreCatalog: React.FC = () => {
     };
   }, []);
 
-  // Trigger throttled background auto-sync if enabled & interval elapsed
+  // Trigger throttled background auto-sync ONLY for authenticated staff (avoids wasted calls from public visitors on static hosting)
   useEffect(() => {
+    const isStaffUser = Boolean(
+      profile?.role &&
+        ['admin', 'super_admin', 'inventory_manager', 'hr', 'customer_support'].includes(profile.role)
+    );
+    if (!isStaffUser) return;
     if (hasTriggeredAutoSyncRef.current) return;
     if (!youtubeShortsSettings.autoSyncEnabled) return;
     hasTriggeredAutoSyncRef.current = true;
@@ -513,7 +518,7 @@ export const StoreCatalog: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, [youtubeShortsSettings.autoSyncEnabled]);
+  }, [profile?.role, youtubeShortsSettings.autoSyncEnabled]);
 
   const displayedYouTubeShorts = useMemo(() => {
     const maxCount = Math.max(1, Number(youtubeShortsSettings.maxDisplayCount || 12));

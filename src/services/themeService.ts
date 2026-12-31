@@ -12,6 +12,14 @@ import {
 } from '../types/theme';
 import { queryClient } from '../lib/queryClient';
 import { queryKeys } from '../lib/queryKeys';
+import {
+  bumpCatalogMeta,
+  getCatalogMeta,
+  isLikelyCrawler,
+  isStaffLiveRoute,
+  isTimestampNewer,
+  loadStaticCatalogSnapshot,
+} from './catalogSnapshotClient';
 
 export const DEFAULT_SHOP_THEME: ShopThemeSettings = {
   heroTitle: 'The Apothecary',
@@ -1423,45 +1431,120 @@ class ThemeService {
       console.warn('[ThemeService] LocalStorage invoice load error:', err);
     }
 
-    // 3. Hydrate core storefront theme docs once with a 10-minute localStorage TTL
-    //    (replaces 5 permanent real-time onSnapshot listeners on every page load).
+    // 3. Hydrate core storefront theme docs from build-time snapshot first,
+    //    then check catalog_meta before issuing any Firestore getDoc calls.
     //    theme_invoice is lazy-loaded only when actually requested or subscribed.
-    void this.hydrateDocWithTtl('theme_home', STORAGE_KEY, (data) => {
-      this.currentTheme = this.sanitizeTheme({ ...DEFAULT_HOME_THEME, ...(data as HomeThemeSettings) });
-      this.notifyListeners();
-      try {
-        queryClient.setQueryData(queryKeys.settings.homeTheme(), this.currentTheme);
-      } catch {}
-    });
-
-    void this.hydrateDocWithTtl('theme_global', GLOBAL_STORAGE_KEY, (data) => {
-      this.currentGlobalTheme = mergeGlobalTheme(data as GlobalThemeSettings);
-      applyGlobalThemeToDOM(this.currentGlobalTheme);
-      this.notifyGlobalListeners();
-      try {
-        queryClient.setQueryData(queryKeys.settings.globalTheme(), this.currentGlobalTheme);
-      } catch {}
-    });
-
-    void this.hydrateDocWithTtl('theme_shop', SHOP_STORAGE_KEY, (data) => {
-      this.currentShopTheme = { ...DEFAULT_SHOP_THEME, ...(data as ShopThemeSettings) };
-      this.notifyShopListeners();
-      try {
-        queryClient.setQueryData(queryKeys.settings.shopTheme(), this.currentShopTheme);
-      } catch {}
-    });
-
-    void this.hydrateDocWithTtl('theme_pages', PAGES_STORAGE_KEY, (data) => {
-      this.currentPagesTheme = mergePagesTheme(data as Partial<PagesThemeSettings>);
-      this.notifyPagesListeners();
-      try {
-        queryClient.setQueryData(queryKeys.settings.pagesTheme(), this.currentPagesTheme);
-      } catch {}
-    });
+    void this.hydrateThemesFromSnapshotAndMeta();
   }
 
-  private static readonly THEME_CACHE_TTL_MS = 10 * 60 * 1000;
+  private static readonly THEME_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
   private invoiceThemeLoaded = false;
+
+  private getCacheTimestamp(storageKey: string): number {
+    if (typeof window === 'undefined' || !window.localStorage) return 0;
+    try {
+      return Number(localStorage.getItem(`${storageKey}_ts`) || '0');
+    } catch {
+      return 0;
+    }
+  }
+
+  private async hydrateThemesFromSnapshotAndMeta(): Promise<void> {
+    if (typeof window === 'undefined') return;
+    const snapshot = await loadStaticCatalogSnapshot();
+
+    const applyThemeData = (docId: string, storageKey: string, data: Record<string, any>, tsMs = Date.now()) => {
+      if (docId === 'theme_home') {
+        this.currentTheme = this.sanitizeTheme({ ...DEFAULT_HOME_THEME, ...(data as HomeThemeSettings) });
+        this.notifyListeners();
+        try {
+          queryClient.setQueryData(queryKeys.settings.homeTheme(), this.currentTheme);
+        } catch {}
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(this.currentTheme));
+        } catch {}
+      } else if (docId === 'theme_global') {
+        this.currentGlobalTheme = mergeGlobalTheme(data as GlobalThemeSettings);
+        applyGlobalThemeToDOM(this.currentGlobalTheme);
+        this.notifyGlobalListeners();
+        try {
+          queryClient.setQueryData(queryKeys.settings.globalTheme(), this.currentGlobalTheme);
+        } catch {}
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(this.currentGlobalTheme));
+        } catch {}
+      } else if (docId === 'theme_shop') {
+        this.currentShopTheme = { ...DEFAULT_SHOP_THEME, ...(data as ShopThemeSettings) };
+        this.notifyShopListeners();
+        try {
+          queryClient.setQueryData(queryKeys.settings.shopTheme(), this.currentShopTheme);
+        } catch {}
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(this.currentShopTheme));
+        } catch {}
+      } else if (docId === 'theme_pages') {
+        this.currentPagesTheme = mergePagesTheme(data as Partial<PagesThemeSettings>);
+        this.notifyPagesListeners();
+        try {
+          queryClient.setQueryData(queryKeys.settings.pagesTheme(), this.currentPagesTheme);
+        } catch {}
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(this.currentPagesTheme));
+        } catch {}
+      }
+      this.markCacheTimestamp(storageKey, tsMs);
+    };
+
+    const entries: Array<{
+      docId: string;
+      storageKey: string;
+      snapData?: Record<string, any> | null;
+      metaKey: 'themeHomeUpdatedAt' | 'themeGlobalUpdatedAt' | 'themeShopUpdatedAt' | 'themePagesUpdatedAt';
+    }> = [
+      { docId: 'theme_home', storageKey: STORAGE_KEY, snapData: snapshot?.themes?.home, metaKey: 'themeHomeUpdatedAt' },
+      { docId: 'theme_global', storageKey: GLOBAL_STORAGE_KEY, snapData: snapshot?.themes?.global, metaKey: 'themeGlobalUpdatedAt' },
+      { docId: 'theme_shop', storageKey: SHOP_STORAGE_KEY, snapData: snapshot?.themes?.shop, metaKey: 'themeShopUpdatedAt' },
+      { docId: 'theme_pages', storageKey: PAGES_STORAGE_KEY, snapData: snapshot?.themes?.pages, metaKey: 'themePagesUpdatedAt' },
+    ];
+
+    const snapTsMs = snapshot?.generatedAt ? Date.parse(snapshot.generatedAt) || Date.now() : Date.now();
+    for (const entry of entries) {
+      if (entry.snapData && typeof entry.snapData === 'object') {
+        const localTs = this.getCacheTimestamp(entry.storageKey);
+        const localIso = localTs > 0 ? new Date(localTs).toISOString() : null;
+        if (localTs === 0 || isTimestampNewer(snapshot?.generatedAt, localIso)) {
+          applyThemeData(entry.docId, entry.storageKey, entry.snapData, snapTsMs);
+        }
+      }
+    }
+
+    if (isLikelyCrawler()) return;
+
+    const isAdminRoute = isStaffLiveRoute();
+    const meta = await getCatalogMeta(isAdminRoute);
+
+    for (const entry of entries) {
+      const localTs = this.getCacheTimestamp(entry.storageKey);
+      const localIso = localTs > 0 ? new Date(localTs).toISOString() : null;
+      const isFresh = this.isCacheFresh(entry.storageKey);
+      const hasSnap = Boolean(entry.snapData && typeof entry.snapData === 'object');
+      const needsFetch =
+        isAdminRoute ||
+        (!hasSnap && !isFresh) ||
+        isTimestampNewer(meta?.[entry.metaKey], localIso);
+
+      if (!needsFetch) continue;
+
+      void this.hydrateDocWithTtl(
+        entry.docId,
+        entry.storageKey,
+        (data) => {
+          applyThemeData(entry.docId, entry.storageKey, data);
+        },
+        true
+      );
+    }
+  }
 
   private isCacheFresh(storageKey: string): boolean {
     if (typeof window === 'undefined' || !window.localStorage) return false;
@@ -1474,10 +1557,10 @@ class ThemeService {
     }
   }
 
-  private markCacheTimestamp(storageKey: string): void {
+  private markCacheTimestamp(storageKey: string, ts = Date.now()): void {
     if (typeof window === 'undefined' || !window.localStorage) return;
     try {
-      localStorage.setItem(`${storageKey}_ts`, String(Date.now()));
+      localStorage.setItem(`${storageKey}_ts`, String(ts));
     } catch {}
   }
 
@@ -1559,6 +1642,7 @@ class ThemeService {
     try {
       const docRef = doc(db, 'site_settings', 'theme_home');
       await setDoc(docRef, sanitizeForFirestore(updated), { merge: true });
+      void bumpCatalogMeta(['themeHomeUpdatedAt']);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'site_settings/theme_home', false);
     }
@@ -1583,6 +1667,7 @@ class ThemeService {
     try {
       const docRef = doc(db, 'site_settings', 'theme_global');
       await setDoc(docRef, sanitizeForFirestore(updated), { merge: true });
+      void bumpCatalogMeta(['themeGlobalUpdatedAt']);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'site_settings/theme_global', false);
     }
@@ -1673,6 +1758,7 @@ class ThemeService {
     try {
       const docRef = doc(db, 'site_settings', 'theme_shop');
       await setDoc(docRef, sanitizeForFirestore(updated), { merge: true });
+      void bumpCatalogMeta(['themeShopUpdatedAt']);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'site_settings/theme_shop', false);
     }
@@ -1695,6 +1781,7 @@ class ThemeService {
     try {
       const docRef = doc(db, 'site_settings', 'theme_pages');
       await setDoc(docRef, sanitizeForFirestore(updated), { merge: true });
+      void bumpCatalogMeta(['themePagesUpdatedAt']);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'site_settings/theme_pages', false);
     }

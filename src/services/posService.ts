@@ -23,6 +23,7 @@ import { getProductUnitPrice, aggregateProductQuantities, getComboEffectiveStock
 import { queryClient } from '../lib/queryClient';
 import { queryKeys } from '../lib/queryKeys';
 import { posOfflineStorage } from './posOfflineStorage';
+import { bumpCatalogMeta } from './catalogSnapshotClient';
 
 export const ALLOWED_POS_ROLES: PosAllowedRole[] = ['admin', 'super_admin', 'inventory_manager'];
 
@@ -75,7 +76,7 @@ export function isAllowedPosRole(role?: string | null): boolean {
 /**
  * Check if a POS session is considered stale (e.g. heartbeat > 90 seconds)
  */
-export function isSessionStale(lastSeenAt?: string, thresholdSeconds: number = 90): boolean {
+export function isSessionStale(lastSeenAt?: string, thresholdSeconds: number = 180): boolean {
   if (!lastSeenAt) return true;
   const lastTime = new Date(lastSeenAt).getTime();
   if (isNaN(lastTime)) return true;
@@ -302,6 +303,84 @@ function notifyOrderSubscribers() {
 // Lazy, auth-gated POS/Admin real-time listeners (avoids 700+ reads per storefront page load)
 let posListenersStarted = false;
 
+// Single shared active-sessions listener fan-out (replaces 3 duplicate pos_sessions listeners)
+const activeSessionsSubscribers = new Set<(sessions: PosSession[]) => void>();
+const activeSessionsErrorSubscribers = new Set<(err: any) => void>();
+let sharedActiveSessionsUnsub: (() => void) | null = null;
+let activeSessionsLoaded = false;
+
+function ensureSharedActiveSessionsListener() {
+  if (sharedActiveSessionsUnsub || !auth.currentUser) return;
+  try {
+    const q = query(
+      collection(db, 'pos_sessions'),
+      where('status', 'in', ['active', 'open']),
+      limit(25)
+    );
+    sharedActiveSessionsUnsub = onSnapshot(q, (snapshot) => {
+      const live: PosSession[] = [];
+      snapshot.forEach(docSnap => {
+        const data = docSnap.data() as PosSession;
+        if (data.status === 'active' || data.status === 'open') {
+          live.push({
+            ...data,
+            id: docSnap.id,
+            sessionId: data.sessionId || docSnap.id,
+            items: Array.isArray(data.items) ? data.items : []
+          });
+        }
+      });
+      live.sort((a, b) => {
+        const timeA = new Date(a.lastSeenAt || a.updated_at || a.startedAt || 0).getTime();
+        const timeB = new Date(b.lastSeenAt || b.updated_at || b.startedAt || 0).getTime();
+        return timeB - timeA;
+      });
+      sessionsCache = live;
+      activeSessionsLoaded = true;
+      activeSessionsSubscribers.forEach((cb) => {
+        try {
+          cb(live);
+        } catch (e) {
+          console.error('[posService] Active session subscriber error:', e);
+        }
+      });
+    }, (err) => {
+      sharedActiveSessionsUnsub = null;
+      if (err?.code === 'permission-denied') {
+        handleFirestoreError(err, OperationType.GET, 'pos_sessions', false);
+      }
+      if (activeSessionsErrorSubscribers.size > 0) {
+        activeSessionsErrorSubscribers.forEach((cb) => {
+          try {
+            cb(err);
+          } catch {}
+        });
+      } else {
+        console.warn('[posService] Shared active sessions listener note:', err?.code || err?.message || err);
+      }
+    });
+  } catch (err) {
+    sharedActiveSessionsUnsub = null;
+    console.warn('[posService] Failed to attach shared active sessions listener:', err);
+  }
+}
+
+function subscribeSharedActiveSessions(
+  callback: (sessions: PosSession[]) => void,
+  onError?: (err: any) => void
+): () => void {
+  activeSessionsSubscribers.add(callback);
+  if (onError) activeSessionsErrorSubscribers.add(onError);
+  if (activeSessionsLoaded) {
+    callback(sessionsCache);
+  }
+  ensureSharedActiveSessionsListener();
+  return () => {
+    activeSessionsSubscribers.delete(callback);
+    if (onError) activeSessionsErrorSubscribers.delete(onError);
+  };
+}
+
 function ensurePosRealtimeListeners() {
   if (posListenersStarted || !auth.currentUser) return;
   posListenersStarted = true;
@@ -365,24 +444,7 @@ function ensurePosRealtimeListeners() {
     }
   });
 
-  onSnapshot(query(collection(db, 'pos_sessions'), limit(50)), (snapshot) => {
-    const sess: PosSession[] = [];
-    snapshot.forEach((docSnap) => {
-      const data = docSnap.data() as PosSession;
-      sess.push({
-        ...data,
-        id: docSnap.id,
-        sessionId: data.sessionId || docSnap.id,
-        items: Array.isArray(data?.items) ? data.items : []
-      });
-    });
-    sessionsCache = sess;
-  }, (err) => {
-    console.warn('[Firebase] pos_sessions onSnapshot warning:', err?.code || err?.message || err);
-    if (err?.code === 'permission-denied') {
-      handleFirestoreError(err, OperationType.GET, 'pos_sessions', false);
-    }
-  });
+  ensureSharedActiveSessionsListener();
 }
 
 export async function addProductToSession(
@@ -837,22 +899,15 @@ export const posService = {
         else console.warn('[posService] Realtime admin notifications notice:', err);
       });
 
-      // Bounded query: only listen to active/open POS sessions (max 25) instead of all historical sessions
-      const activePosSessionsQuery = query(
-        collection(db, 'pos_sessions'),
-        where('status', 'in', ['active', 'open']),
-        limit(25)
-      );
-      const unsubPosSessions = onSnapshot(activePosSessionsQuery, (snapshot) => {
-        const notifs: PosSessionNotification[] = [];
-        snapshot.forEach(docSnap => {
-          const data = docSnap.data() as PosSession;
-          const notifId = `pos-session-${docSnap.id}`;
-          notifs.push({
+      // Reuse single shared active pos_sessions listener instead of opening a duplicate stream
+      const unsubPosSessions = subscribeSharedActiveSessions((sessions) => {
+        notifsFromPosSessions = sessions.map((data) => {
+          const notifId = `pos-session-${data.id}`;
+          return {
             id: notifId,
             notificationId: notifId,
             type: 'POS_SESSION_STARTED',
-            sessionId: docSnap.id,
+            sessionId: data.id,
             userId: data.userId || '',
             userName: data.userName || data.operatorName || 'Store Staff',
             userRole: data.userRole || 'staff',
@@ -861,9 +916,8 @@ export const posService = {
             read: false,
             readBy: [],
             dismissedBy: []
-          });
+          };
         });
-        notifsFromPosSessions = notifs;
         emitCombined();
       }, (err) => {
         if (onError) onError(err);
@@ -888,34 +942,7 @@ export const posService = {
     onError?: (err: any) => void
   ): () => void {
     try {
-      const q = query(
-        collection(db, 'pos_sessions'),
-        where('status', 'in', ['active', 'open'])
-      );
-      return onSnapshot(q, (snapshot) => {
-        const live: PosSession[] = [];
-        snapshot.forEach(docSnap => {
-          const data = docSnap.data() as PosSession;
-          if (data.status === 'active' || data.status === 'open') {
-            live.push({
-              ...data,
-              id: docSnap.id,
-              sessionId: data.sessionId || docSnap.id,
-              items: Array.isArray(data.items) ? data.items : []
-            });
-          }
-        });
-        // Sort descending: newest activity / lastSeenAt first
-        live.sort((a, b) => {
-          const timeA = new Date(a.lastSeenAt || a.updated_at || a.startedAt || 0).getTime();
-          const timeB = new Date(b.lastSeenAt || b.updated_at || b.startedAt || 0).getTime();
-          return timeB - timeA;
-        });
-        callback(live);
-      }, (err) => {
-        if (onError) onError(err);
-        else console.warn('[posService] Active sessions subscription note:', err);
-      });
+      return subscribeSharedActiveSessions(callback, onError);
     } catch (err) {
       if (onError) onError(err);
       return () => {};
@@ -1736,6 +1763,7 @@ export const posService = {
       });
 
       // 3. Post-Transaction Cart Cleanup & Local Cache Update
+      void bumpCatalogMeta(['productsUpdatedAt']);
       try {
         const sessionRef = doc(db, 'pos_sessions', sessionId);
         updateDoc(sessionRef, {
