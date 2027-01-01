@@ -43,7 +43,7 @@ export interface ResolvedShopLocation {
 
 const CACHE_KEY = 'ksf_delivery_map_summary_v1';
 const CACHE_TS_KEY = 'ksf_delivery_map_summary_v1_ts';
-const DELIVERY_MAP_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const DELIVERY_MAP_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const EMPTY_SUMMARY: DeliveryMapSummary = {
   updatedAt: '',

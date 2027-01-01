@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   setDoc,
@@ -32,7 +33,7 @@ import {
 const TAXONOMIES_COLLECTION = 'taxonomies';
 const LOCAL_STORAGE_KEY = 'ksf_taxonomies_cache_v1';
 const LOCAL_STORAGE_TS_KEY = 'ksf_taxonomies_cache_v1_ts';
-const TAXONOMIES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const TAXONOMIES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const TAXONOMIES_MAX_DOCS = 250;
 
 enum OperationType {
@@ -1211,11 +1212,14 @@ class TaxonomyService {
 
     try {
       const batch = writeBatch(db);
-      const prodsSnap = await getDocs(collection(db, 'products'));
+      const uniqueIds = Array.from(new Set(productIds));
+      const prodsSnap = await Promise.all(
+        uniqueIds.map((id) => getDoc(doc(db, 'products', id)))
+      );
       let modified = 0;
 
       prodsSnap.forEach((docSnap) => {
-        if (!productIds.includes(docSnap.id)) return;
+        if (!docSnap.exists()) return;
         const currentData = docSnap.data() as Product;
         const updates: Partial<Product> = {};
 
@@ -1288,11 +1292,14 @@ class TaxonomyService {
 
     try {
       const batch = writeBatch(db);
-      const prodsSnap = await getDocs(collection(db, 'products'));
+      const uniqueIds = Array.from(new Set(productIds));
+      const prodsSnap = await Promise.all(
+        uniqueIds.map((id) => getDoc(doc(db, 'products', id)))
+      );
       let modified = 0;
 
       prodsSnap.forEach((docSnap) => {
-        if (!productIds.includes(docSnap.id)) return;
+        if (!docSnap.exists()) return;
         const currentData = docSnap.data() as Product;
         const updates: Partial<Product> = {};
 

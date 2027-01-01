@@ -121,7 +121,7 @@ class ArticleService {
   private lastFetchedAt = 0;
   private fetchInFlight: Promise<void> | null = null;
   private static readonly ARTICLES_CACHE_KEY = 'ksf_articles_cache_v1';
-  private static readonly ARTICLES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+  private static readonly ARTICLES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
   private snapshotHydrated = false;
   private publicSubscribers = new Set<(articles: SkincareGuide[]) => void>();
   private adminSubscribers = new Set<(articles: SkincareGuide[]) => void>();

@@ -39,7 +39,7 @@ export interface StaticCatalogSnapshot {
 
 const CATALOG_META_STORAGE_KEY = 'ksf_catalog_meta_v1';
 const CATALOG_META_TS_KEY = 'ksf_catalog_meta_v1_ts';
-const CATALOG_META_TTL_MS = 15 * 60 * 1000;
+const CATALOG_META_TTL_MS = 60 * 60 * 1000;
 
 const CRAWLER_UA_REGEX =
   /bot|crawl|spider|slurp|mediapartners|facebookexternalhit|facebot|pinterest|whatsapp|telegrambot|twitterbot|linkedinbot|discordbot|applebot|bingbot|googlebot|yandex|baiduspider|duckduckbot|ahrefs|semrush|mj12bot|dotbot|bytespider|gptbot|claudebot|lighthouse|pagespeed|headlesschrome/i;

@@ -7,7 +7,7 @@ import { auth } from './firebase';
 import { isLikelyCrawler } from './catalogSnapshotClient';
 
 let reviewsCache: ProductReview[] = [];
-const REVIEW_FETCH_TTL_MS = 5 * 60 * 1000;
+const REVIEW_FETCH_TTL_MS = 30 * 60 * 1000;
 const reviewFetchedAtByKey = new Map<string, number>();
 
 const sortByLatest = (list: ProductReview[]) =>

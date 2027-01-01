@@ -51,7 +51,7 @@ export const VERIFIED_GOOGLE_BUSINESS_DATA = EMPTY_GOOGLE_BUSINESS_DATA;
 
 const CACHE_KEY = 'ksf_google_business_profile_cache_v2';
 const CACHE_TS_KEY = 'ksf_google_business_profile_cache_v2_ts';
-const GMB_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const GMB_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const LEGACY_CACHE_KEY = 'ksf_google_business_profile_cache';
 
 const LEGACY_DUMMY_REVIEW_IDS = new Set([

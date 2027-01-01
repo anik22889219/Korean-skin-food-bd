@@ -95,7 +95,7 @@ const YT_SHORTS_CACHE_KEY = 'ksf_yt_shorts_cache_v1';
 const YT_SHORTS_CACHE_TS_KEY = 'ksf_yt_shorts_cache_v1_ts';
 const YT_SHORTS_SETTINGS_CACHE_KEY = 'ksf_yt_shorts_settings_v1';
 const YT_SHORTS_SETTINGS_CACHE_TS_KEY = 'ksf_yt_shorts_settings_v1_ts';
-const YT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const YT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 function readJsonCache<T>(key: string, tsKey: string): { value: T | null; ts: number } {
   if (typeof window === 'undefined' || !window.localStorage) return { value: null, ts: 0 };

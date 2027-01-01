@@ -64,7 +64,7 @@ export interface DiscoveredWebsitePage {
 }
 
 const SEO_CACHE_KEY = 'ksf_seo_pages_cache_v1';
-const SEO_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const SEO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 let pagesCache: PageSeoConfig[] = [];
 const subscribers = new Set<(pages: PageSeoConfig[]) => void>();

@@ -19,7 +19,7 @@ import {
 } from './catalogSnapshotClient';
 
 const PRODUCTS_SYNC_TS_KEY = 'ksf_products_synced_at_v1';
-const PRODUCTS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const PRODUCTS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 function normalizeProductDoc(rawData: Product, docId?: string): Product {
   const data = normalizeProductPricing(rawData);

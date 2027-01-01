@@ -43,7 +43,7 @@ export interface TrackingSettings {
 
 const SETTINGS_STORAGE_KEY = 'ksf_tracking_settings_cache_v2';
 const SETTINGS_STORAGE_TS_KEY = 'ksf_tracking_settings_cache_v2_ts';
-const SETTINGS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const SETTINGS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const DEFAULT_TRACKING_SETTINGS: TrackingSettings = {
   gtm: {

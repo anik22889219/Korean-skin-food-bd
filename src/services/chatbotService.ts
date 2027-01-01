@@ -86,21 +86,13 @@ async function loadLiveCatalog(): Promise<Product[]> {
   }
 
   try {
-    const snap = await getDocs(collection(db, 'products'));
-    const fetched: Product[] = [];
-    snap.forEach((docSnap) => {
-      const data = docSnap.data() as Product;
-      fetched.push({
-        ...data,
-        id: docSnap.id || data.id,
-      });
-    });
-    if (fetched.length > 0) {
-      cachedFirestoreCatalog = fetched;
-      return fetched;
+    const hydrated = await productService.fetchProducts();
+    if (hydrated && hydrated.length > 0) {
+      cachedFirestoreCatalog = hydrated;
+      return hydrated;
     }
   } catch (err) {
-    console.warn('[ChatbotService] Could not fetch products from Firestore:', err);
+    console.warn('[ChatbotService] Could not fetch products from catalog cache:', err);
   }
 
   return [];

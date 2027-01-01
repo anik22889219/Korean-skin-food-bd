@@ -1437,7 +1437,7 @@ class ThemeService {
     void this.hydrateThemesFromSnapshotAndMeta();
   }
 
-  private static readonly THEME_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+  private static readonly THEME_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
   private invoiceThemeLoaded = false;
 
   private getCacheTimestamp(storageKey: string): number {
