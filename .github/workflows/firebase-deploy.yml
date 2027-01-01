@@ -39,7 +39,7 @@ jobs:
         env:
           SITE_URL: https://koreanskinfood.com
           VITE_SITE_URL: https://koreanskinfood.com
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL || '' }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL || 'https://koreanskinfood-api.onrender.com' }}
         run: |
           npx --no-install tsx scripts/generate-static-feeds.ts
           npx --no-install tsx scripts/build-production.ts

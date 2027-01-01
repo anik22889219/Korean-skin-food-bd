@@ -28,9 +28,14 @@ export function isAllowedLogCollection(name: string): name is AllowedMongoLogCol
   return ALLOWED_LOG_COLLECTION_SET.has(name);
 }
 
+function resolveMongoUri(): string {
+  const raw = (process.env.MONGODB_URI || process.env.MONGO_URI || '').trim();
+  return raw.replace(/^['"]|['"]$/g, '').trim();
+}
+
 export function isMongoConfigured(): boolean {
   if (mongoDisabled) return false;
-  const uri = (process.env.MONGODB_URI || '').trim();
+  const uri = resolveMongoUri();
   return uri.startsWith('mongodb://') || uri.startsWith('mongodb+srv://');
 }
 
@@ -185,12 +190,12 @@ export async function getMongoDb(): Promise<Db | null> {
   }
 
   if (!clientPromise) {
-    const uri = (process.env.MONGODB_URI || '').trim();
+    const uri = resolveMongoUri();
     const client = new MongoClient(uri, {
       maxPoolSize: 10,
       minPoolSize: 1,
-      serverSelectionTimeoutMS: 5000,
-      connectTimeoutMS: 5000,
+      serverSelectionTimeoutMS: 10000,
+      connectTimeoutMS: 10000,
     });
 
     clientPromise = client

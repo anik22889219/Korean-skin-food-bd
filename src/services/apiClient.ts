@@ -1,11 +1,24 @@
 import { auth } from './firebase';
 
+const DEFAULT_PROD_API_BASE_URL = 'https://koreanskinfood-api.onrender.com';
+const STATIC_HOSTING_DOMAINS = new Set([
+  'koreanskinfood.com',
+  'www.koreanskinfood.com',
+  'koreanskinfood.web.app',
+  'koreanskinfood.firebaseapp.com',
+]);
+
 export function getApiBaseUrl(): string {
   const raw =
     typeof import.meta !== 'undefined' && (import.meta as any)?.env?.VITE_API_BASE_URL
       ? String((import.meta as any).env.VITE_API_BASE_URL)
       : '';
-  return raw.trim().replace(/\/+$/, '');
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (trimmed) return trimmed;
+  if (typeof window !== 'undefined' && STATIC_HOSTING_DOMAINS.has(window.location.hostname.toLowerCase())) {
+    return DEFAULT_PROD_API_BASE_URL;
+  }
+  return '';
 }
 
 export function resolveApiUrl(url: string): string {
